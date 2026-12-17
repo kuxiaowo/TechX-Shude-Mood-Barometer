@@ -25,7 +25,7 @@
     <input
       name="q"
       value="{{ search_query }}"
-      placeholder="输入姓名、昵称、年级或项目"
+      placeholder="输入用户名、昵称、年级或项目"
       autocomplete="off"
     >
   </label>
@@ -51,7 +51,7 @@
       {% if users %}
         {% for user in users %}
           <div class="admin-user-row admin-user-select-row">
-            <label class="admin-user-check" aria-label="选择 {{ user['real_name'] }}">
+            <label class="admin-user-check" aria-label="选择 {{ user['username'] }}">
               <input
                 name="user_ids"
                 type="checkbox"
@@ -60,11 +60,11 @@
               >
             </label>
             <a class="admin-user-link" href="{{ url_for('admin_user_detail', user_id=user['id']) }}">
-              <span class="admin-list-avatar central-avatar">{{ user["real_name"][:1] }}{% if accounts_avatar_url(user) %}<img src="{{ accounts_avatar_url(user) }}" alt="" onerror="this.remove()">{% endif %}</span>
+              <span class="admin-list-avatar central-avatar">{{ user["nickname"][:1] }}{% if accounts_avatar_url(user) %}<img src="{{ accounts_avatar_url(user) }}" alt="" onerror="this.remove()">{% endif %}</span>
               <div class="admin-user-identity">
                 <div class="admin-user-name-line">
-                  <strong>{{ user["real_name"] }}</strong>
-                  <span>@{{ user["nickname"] }}</span>
+                  <strong>{{ user["nickname"] }}</strong>
+                  <span>@{{ user["username"] }}</span>
                   <span>{{ user["grade"] or "未设置年级" }}</span>
                   <span>{{ user["program"] or "未设置项目" }}</span>
                 </div>

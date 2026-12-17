@@ -6,23 +6,16 @@ NetHub Accounts 提供，TechX 只保存本网站成员、角色和业务资料�
 
 ## 账号模型
 
-- 使用 OIDC Authorization Code + PKCE S256 接入 NetHub Accounts。
-- 本地 `users` 表继续保存实名、昵称、年级、项目、管理员状态和隐私同意时间。
-- `auth_sub` 唯一关联中央账号；中央管理员不会自动成为 TechX 管理员。
-- 中央用户首次访问 TechX 时创建普通本地成员，并单独完成 TechX 隐私同意。
-- 用户名和显示名称只在首次建档时复制，之后 TechX 资料独立维护。
-- 本地注册、密码登录和修改密码入口在生产环境中关闭。
-- 本地会话是数据库中的不透明随机令牌；Cookie 不保存用户资料或权限。
-- TechX 退出只结束本站会话；从 Accounts 选择“退出所有网站”时，Accounts 通过
-  签名的 Back-Channel Logout 撤销本站会话。
-- Accounts 暂时不可用时，已经存在且未过期的 TechX 会话仍然有效；新登录会显示
-  明确的服务不可用页面。
+- 账号由学校在 Accounts 单独创建。本站按 sub 标识成员，登录和被保护请求同步用户名与审核通过的昵称。
+- 年级、项目、隐私同意、心情记录及权限仅存本站。本站不存登录密码，不支持注册、修改姓名或自行改昵称。
+- 本地会话为不透明 Cookie，支持 Accounts 后端退出通知。中央状态不可用时受保护请求返回 503。
+- 访问与操作审计统一在 Accounts，审计不包含心情日记。
 
 ## 功能
 
 - 每日 PANAS-C-SF 10 项心情量表、心情日历、历史和趋势图。
 - 旧格式 emoji 与文字记录归档。
-- 个人资料维护：姓名、昵称、年级和项目。
+- 私人设置仅维护年级和项目。
 - 管理后台：本地成员搜索、详情、记录与角色管理。
 
 网站用户列表只显示访问过 TechX 的本地成员，不会列出 Accounts 中的全部用户。
@@ -86,33 +79,9 @@ python main.py
 
 默认监听 `127.0.0.1:5000`。数据库表和新增列会在启动时自动创建。
 
-## 旧账号硬切换
+## 启用新账号体系
 
-不要直接对运行中的生产数据库操作。先停止 TechX，分别备份 Accounts 和 TechX
-数据库，并由 Accounts 的迁移工具生成、人工确认映射文件。映射文件格式为 Accounts
-导出的版本 1 JSON，必须覆盖 TechX 的每个本地用户。
-
-先对 TechX 数据库备份执行预检：
-
-```bash
-python scripts/apply_auth_mapping.py \
-  --database backups/mood_barometer.sqlite3 \
-  --mapping migration/identity-mapping.json \
-  --dry-run
-```
-
-确认人数、缺失用户和冲突均为零后，再应用：
-
-```bash
-python scripts/apply_auth_mapping.py \
-  --database backups/mood_barometer.sqlite3 \
-  --mapping migration/identity-mapping.json
-```
-
-工具会在一个事务中写入 `auth_sub`，将旧密码哈希移入本地归档表后清空原字段，并
-清除旧会话。重复应用同一映射是安全的；映射冲突会拒绝执行。完成后用这份已迁移
-数据库替换生产库，再启动新版应用。迁移报告、映射文件、数据库备份和客户端密钥都
-不得提交到公共仓库。
+MOOD_DB_PATH 指向新的 SQLite 文件，原库另存。首位管理员首次登录前将 MOOD_ADMIN_SUB 设为其 Accounts sub。之后通过本站后台管理角色。登录时不会按昵称提升权限。
 
 ## Linux 简单部署
 

@@ -5,7 +5,7 @@
 {% block content %}
 <section class="page-heading">
   <p class="eyebrow">用户详情</p>
-  <h1>你好，{{ current_user["real_name"] }}</h1>
+  <h1>你好，{{ current_user["nickname"] }}</h1>
 </section>
 
 <section class="profile-section-heading">
@@ -16,19 +16,15 @@
 <section class="profile-grid" aria-label="用户资料">
   <div class="info-tile profile-avatar-tile">
     <span>统一头像</span>
-    <div class="profile-central-avatar central-avatar">{{ current_user["real_name"][:1] }}{% if accounts_avatar_url(current_user) %}<img src="{{ accounts_avatar_url(current_user) }}" alt="" onerror="this.remove()">{% endif %}</div>
-    <a class="outline-button info-action" href="{{ accounts_account_url }}" target="_blank" rel="noopener noreferrer">修改头像</a>
+    <div class="profile-central-avatar central-avatar">{{ current_user["nickname"][:1] }}{% if accounts_avatar_url(current_user) %}<img src="{{ accounts_avatar_url(current_user) }}" alt="" onerror="this.remove()">{% endif %}</div>
   </div>
   <div class="info-tile">
-    <span>姓名</span>
-    <strong>{{ current_user["real_name"] }}</strong>
+    <span>用户名</span>
+    <strong>{{ current_user["username"] }}</strong>
   </div>
   <div class="info-tile">
     <span>昵称</span>
     <strong>{{ current_user["nickname"] }}</strong>
-    <button class="outline-button info-action" type="button" data-modal-target="nickname-dialog">
-      修改昵称
-    </button>
   </div>
   <div class="info-tile">
     <span>年级</span>
@@ -45,18 +41,14 @@
     </button>
   </div>
   <div class="info-tile">
-    {% if current_user["auth_sub"] %}
+    {% if current_user["sub"] %}
       <span>统一账号</span>
-      <strong>{{ current_user["auth_sub"][:8] }}…</strong>
+      <strong>{{ current_user["sub"][:8] }}…</strong>
       <a class="outline-button info-action" href="{{ accounts_account_url }}" target="_blank" rel="noopener noreferrer">管理统一账号</a>
-    {% elif legacy_auth_enabled %}
-      <span>密码</span>
-      <strong>测试兼容模式</strong>
-      <button class="outline-button info-action" type="button" data-modal-target="password-dialog">修改密码</button>
     {% endif %}
   </div>
   <div class="info-tile">
-    <span>注册时间</span>
+    <span>首次访问</span>
     <strong>{{ current_user["created_at"] | datetime_cn }}</strong>
   </div>
 </section>
@@ -96,44 +88,5 @@
   </form>
 </dialog>
 
-<dialog class="modal" id="nickname-dialog">
-  <div class="modal-header">
-    <h2>修改昵称</h2>
-    <button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button>
-  </div>
-  <form class="settings-form modal-form" method="post" action="{{ url_for('update_nickname') }}">
-    <label>
-      <span>新昵称</span>
-      <input
-        name="nickname"
-        value="{{ current_user['nickname'] }}"
-        autocomplete="username"
-        required
-      >
-    </label>
-    <div class="modal-actions">
-      <button class="ghost-button compact-action" type="button" data-modal-close>取消</button>
-      <button class="primary-button compact" type="submit">保存昵称</button>
-    </div>
-  </form>
-</dialog>
-
-{% if legacy_auth_enabled %}
-<dialog class="modal" id="password-dialog">
-  <div class="modal-header">
-    <h2>修改密码</h2>
-    <button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button>
-  </div>
-  <form class="settings-form modal-form" method="post" action="{{ url_for('update_password') }}">
-    <label><span>当前密码</span><input name="current_password" type="password" autocomplete="current-password" required></label>
-    <label><span>新密码</span><input name="new_password" type="password" autocomplete="new-password" required></label>
-    <label><span>确认新密码</span><input name="confirm_password" type="password" autocomplete="new-password" required></label>
-    <div class="modal-actions">
-      <button class="ghost-button compact-action" type="button" data-modal-close>取消</button>
-      <button class="primary-button compact" type="submit">修改密码</button>
-    </div>
-  </form>
-</dialog>
-{% endif %}
 
 {% endblock %}

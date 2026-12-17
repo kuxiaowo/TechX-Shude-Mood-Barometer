@@ -14,17 +14,12 @@
       <a class="admin-console-nav-item {% if active_page == 'admin_dashboard' %}is-active{% endif %}" href="{{ url_for('admin_dashboard') }}">
         <span>用户管理</span><small>账户、角色与记录</small>
       </a>
-      <a class="admin-console-nav-item {% if active_page == 'admin_activity' %}is-active{% endif %}" href="{{ url_for('admin_activity') }}">
-        <span>访问审计</span><small>操作与访问轨迹</small>
-      </a>
-      <a class="admin-console-nav-item {% if active_page == 'admin_settings' %}is-active{% endif %}" href="{{ url_for('admin_settings') }}">
-        <span>系统设置</span><small>注册与安全规则</small>
-      </a>
+      <a class="admin-console-nav-item" href="{{ accounts_account_url[:-8] }}/admin/analytics?site=techx">统一审计 ↗</a>
     </nav>
 
     <div class="admin-console-account">
-      <span class="admin-console-avatar central-avatar">{{ current_user["real_name"][:1] }}{% if accounts_avatar_url(current_user) %}<img src="{{ accounts_avatar_url(current_user) }}" alt="" onerror="this.remove()">{% endif %}</span>
-      <div><strong>{{ current_user["real_name"] }}</strong><small>@{{ current_user["nickname"] }}</small></div>
+      <span class="admin-console-avatar central-avatar">{{ current_user["nickname"][:1] }}{% if accounts_avatar_url(current_user) %}<img src="{{ accounts_avatar_url(current_user) }}" alt="" onerror="this.remove()">{% endif %}</span>
+      <div><strong>{{ current_user["nickname"] }}</strong><small>@{{ current_user["username"] }}</small></div>
     </div>
     <a class="admin-console-return admin-console-account-button" href="{{ accounts_account_url }}" target="_blank" rel="noopener noreferrer" role="button"><span>前往账户中心</span><span aria-hidden="true">↗</span></a>
     <a class="admin-console-return" href="{{ url_for('profile') }}">返回用户端</a>
