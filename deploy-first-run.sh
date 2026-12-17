@@ -109,7 +109,7 @@ import main
 
 main.init_db(main.app)
 print(f'database ready: {main.database_path(main.app)}')
-print('admin bootstrap skipped: TechX roles are preserved locally after OIDC mapping')
+print('TechX admin: set MOOD_ADMIN_SUB before first OIDC login')
 if sys.argv[1:] == ['1', '1']:
     secret = main.app.state.config['OIDC_CLIENT_SECRET']
     if not secret or secret.startswith('replace-'):

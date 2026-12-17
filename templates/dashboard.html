@@ -39,12 +39,12 @@
 
     <div class="sidebar-user">
       <div class="avatar central-avatar">
-        {{ current_user["real_name"][:1] }}
+        {{ current_user["nickname"][:1] }}
         {% if accounts_avatar_url(current_user) %}<img src="{{ accounts_avatar_url(current_user) }}" alt="" onerror="this.remove()">{% endif %}
       </div>
       <div>
-        <strong>{{ current_user["real_name"] }}</strong>
-        <span>@{{ current_user["nickname"] }}</span>
+        <strong>{{ current_user["nickname"] }}</strong>
+        <span>@{{ current_user["username"] }}</span>
       </div>
     </div>
   </aside>

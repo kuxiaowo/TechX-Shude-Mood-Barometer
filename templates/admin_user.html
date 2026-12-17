@@ -7,20 +7,19 @@
 <section class="admin-console-heading admin-detail-heading">
   <div>
     <p class="eyebrow">用户心情记录</p>
-    <h1>{{ target_user["real_name"] }}</h1>
+    <h1>{{ target_user["nickname"] }}</h1>
   </div>
   <div class="admin-user-header-actions">
-    <a class="outline-button admin-back-link" href="{{ url_for('admin_activity_user_detail', user_id=target_user['id']) }}">查看全部动态</a>
     <a class="outline-button admin-back-link" href="{{ url_for('admin_dashboard') }}">返回用户列表</a>
   </div>
 </section>
 
 <section class="admin-user-card">
   <header class="admin-user-header">
-    <span class="admin-detail-avatar central-avatar">{{ target_user["real_name"][:1] }}{% if accounts_avatar_url(target_user) %}<img src="{{ accounts_avatar_url(target_user) }}" alt="" onerror="this.remove()">{% endif %}</span>
+    <span class="admin-detail-avatar central-avatar">{{ target_user["nickname"][:1] }}{% if accounts_avatar_url(target_user) %}<img src="{{ accounts_avatar_url(target_user) }}" alt="" onerror="this.remove()">{% endif %}</span>
     <div>
-      <h2>@{{ target_user["nickname"] }}</h2>
-      <p>{{ target_user["created_at"] | datetime_cn }} 注册</p>
+      <h2>@{{ target_user["username"] }}</h2>
+      <p>{{ target_user["created_at"] | datetime_cn }} 首次登录</p>
     </div>
     <div class="admin-user-header-actions">
       {% if target_user["is_admin"] %}<span class="admin-badge">管理员</span>{% endif %}

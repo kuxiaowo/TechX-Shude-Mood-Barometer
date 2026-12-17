@@ -192,7 +192,7 @@ class DatabaseSessionMiddleware:
                         )
                         values = (
                             session_data.get("user_id"),
-                            session_data.get("auth_sub", ""),
+                            session_data.get("sub", ""),
                             session_data.get("oidc_sid", ""),
                             payload,
                             now,
@@ -202,7 +202,7 @@ class DatabaseSessionMiddleware:
                             cursor = db.execute(
                                 """
                                 UPDATE web_sessions
-                                SET user_id = ?, auth_sub = ?, oidc_sid = ?,
+                                SET user_id = ?, sub = ?, oidc_sid = ?,
                                     data_json = ?, last_seen_at = ?, idle_expires_at = ?
                                 WHERE token_hash = ?
                                 """,
@@ -224,7 +224,7 @@ class DatabaseSessionMiddleware:
                         else:
                             insert_sql = """
                                 INSERT INTO web_sessions (
-                                    token_hash, user_id, auth_sub, oidc_sid, data_json,
+                                    token_hash, user_id, sub, oidc_sid, data_json,
                                     created_at, last_seen_at, idle_expires_at,
                                     absolute_expires_at
                                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -307,7 +307,7 @@ def create_test_session(
     database: str | Path,
     *,
     user_id: int,
-    auth_sub: str,
+    sub: str,
     oidc_sid: str = "test-sid",
 ) -> str:
     """Create a normal opaque session for integration tests without a test-only route."""
@@ -315,21 +315,21 @@ def create_test_session(
     raw_token = secrets.token_urlsafe(48)
     data = {
         "user_id": user_id,
-        "auth_sub": auth_sub,
+        "sub": sub,
         "oidc_sid": oidc_sid,
     }
     with sqlite3.connect(database) as db:
         db.execute(
             """
             INSERT INTO web_sessions (
-                token_hash, user_id, auth_sub, oidc_sid, data_json,
+                token_hash, user_id, sub, oidc_sid, data_json,
                 created_at, last_seen_at, idle_expires_at, absolute_expires_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 token_digest(raw_token),
                 user_id,
-                auth_sub,
+                sub,
                 oidc_sid,
                 json.dumps(data, separators=(",", ":")),
                 now,

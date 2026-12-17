@@ -22,7 +22,6 @@ from fastapi.templating import Jinja2Templates
 from jinja2 import pass_context
 from joserfc.errors import JoseError
 from starlette.routing import NoMatchFound
-from werkzeug.security import check_password_hash, generate_password_hash
 
 from database_adapter import D1GatewayAdapter, SQLiteAdapter
 from techx_auth import (
@@ -217,14 +216,11 @@ def create_app(test_config: dict[str, Any] | None = None) -> FastAPI:
         "TURNSTILE_SITE_KEY": os.environ.get("TURNSTILE_SITE_KEY", "").strip(),
         "TURNSTILE_SECRET_KEY": os.environ.get("TURNSTILE_SECRET_KEY", "").strip(),
         "OIDC_JWKS": None,
-        "LEGACY_AUTH_ENABLED": False,
-        "ADMIN_NICKNAME": os.environ.get("MOOD_ADMIN_NICKNAME", "").strip(),
+        "ADMIN_SUB": os.environ.get("MOOD_ADMIN_SUB", "").strip(),
     }
 
     if test_config:
         config.update(test_config)
-        if test_config.get("TESTING") and "LEGACY_AUTH_ENABLED" not in test_config:
-            config["LEGACY_AUTH_ENABLED"] = True
         if test_config.get("TESTING") and "SESSION_COOKIE_SECURE" not in test_config:
             config["SESSION_COOKIE_SECURE"] = False
 
@@ -268,17 +264,12 @@ def create_app(test_config: dict[str, Any] | None = None) -> FastAPI:
                     status_code=403, content={"detail": "拒绝跨站请求"}
                 )
             response = await call_next(request)
-            user = get_current_user(request) if request.session.get("auth_sub") else None
-            if user is not None and user["auth_sub"]:
-                response.headers["X-Nethub-User-Sub"] = str(user["auth_sub"])
-            if should_log_access(request):
-                record_activity(
-                    request,
-                    "access",
-                    f"{request.method} {request.url.path}",
-                    status_code=response.status_code,
-                )
-            maybe_prune_audit_rows(request)
+            user = get_current_user(request) if request.session.get("sub") else None
+            if user is not None and user["sub"]:
+                response.headers["X-Nethub-User-Sub"] = str(user["sub"])
+            endpoint = request.scope.get("endpoint")
+            if (endpoint and request.method in {"POST","PUT","PATCH","DELETE"}) or hasattr(request.state,"audit_action"):
+                response.headers["X-Nethub-Operation"] = getattr(request.state,"audit_action",getattr(endpoint,"__name__",""))
             return response
         finally:
             close_db(request)
@@ -338,26 +329,28 @@ def init_db(app: FastAPI) -> None:
     with sqlite3.connect(path) as db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA synchronous = FULL")
+        columns = {row[1] for row in db.execute("PRAGMA table_info(users)")}
+        if columns and (not {"sub","username","nickname"} <= columns or "password_hash" in columns):
+            raise RuntimeError("新版统一账号需要空数据库，请保留旧库并配置新路径。")
         db.executescript(
             """
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                real_name TEXT NOT NULL,
-                nickname TEXT NOT NULL UNIQUE,
+                username TEXT NOT NULL,
+                nickname TEXT NOT NULL,
                 grade TEXT NOT NULL DEFAULT '',
                 program TEXT NOT NULL DEFAULT '',
                 is_admin INTEGER NOT NULL DEFAULT 0,
                 is_active INTEGER NOT NULL DEFAULT 1,
                 privacy_consent_at TEXT NOT NULL DEFAULT '',
-                password_hash TEXT NOT NULL DEFAULT '',
-                auth_sub TEXT,
+                sub TEXT NOT NULL UNIQUE,
                 created_at TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS web_sessions (
                 token_hash TEXT PRIMARY KEY,
                 user_id INTEGER,
-                auth_sub TEXT NOT NULL DEFAULT '',
+                sub TEXT NOT NULL DEFAULT '',
                 oidc_sid TEXT NOT NULL DEFAULT '',
                 data_json TEXT NOT NULL,
                 created_at INTEGER NOT NULL,
@@ -371,17 +364,10 @@ def init_db(app: FastAPI) -> None:
                 ON web_sessions (user_id);
 
             CREATE INDEX IF NOT EXISTS idx_web_sessions_auth_sub
-                ON web_sessions (auth_sub);
+                ON web_sessions (sub);
 
             CREATE INDEX IF NOT EXISTS idx_web_sessions_oidc_sid
                 ON web_sessions (oidc_sid);
-
-            CREATE TABLE IF NOT EXISTS archived_local_passwords (
-                user_id INTEGER PRIMARY KEY,
-                password_hash TEXT NOT NULL,
-                archived_at TEXT NOT NULL,
-                FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
-            );
 
             CREATE TABLE IF NOT EXISTS backchannel_logout_events (
                 jti TEXT PRIMARY KEY,
@@ -420,81 +406,12 @@ def init_db(app: FastAPI) -> None:
             CREATE INDEX IF NOT EXISTS idx_legacy_mood_entries_user_date
                 ON legacy_mood_entries (user_id, entry_date);
 
-            CREATE TABLE IF NOT EXISTS app_settings (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS registration_attempts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ip_address TEXT NOT NULL,
-                nickname TEXT NOT NULL DEFAULT '',
-                result TEXT NOT NULL,
-                user_id INTEGER,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY (user_id) REFERENCES users (id)
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_registration_attempts_ip_created
-                ON registration_attempts (ip_address, created_at);
-
-            CREATE TABLE IF NOT EXISTS activity_logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER,
-                user_nickname TEXT NOT NULL DEFAULT '',
-                ip_address TEXT NOT NULL,
-                method TEXT NOT NULL,
-                path TEXT NOT NULL,
-                status_code INTEGER,
-                event_type TEXT NOT NULL,
-                action TEXT NOT NULL,
-                metadata TEXT NOT NULL DEFAULT '{}',
-                created_at TEXT NOT NULL,
-                FOREIGN KEY (user_id) REFERENCES users (id)
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_activity_logs_created
-                ON activity_logs (created_at);
-
-            CREATE INDEX IF NOT EXISTS idx_activity_logs_user_created
-                ON activity_logs (user_id, created_at);
-
-            CREATE INDEX IF NOT EXISTS idx_activity_logs_ip_created
-                ON activity_logs (ip_address, created_at);
             """
         )
-        ensure_user_profile_columns(db)
         ensure_panas_mood_entries_schema(db)
         ensure_mood_entry_daily_note(db)
-        ensure_default_settings(db)
-        prune_old_audit_rows(db)
         prune_expired_sessions(db)
-        if app.state.config["LEGACY_AUTH_ENABLED"]:
-            promote_configured_admin(db, app.state.config.get("ADMIN_NICKNAME", ""))
         db.commit()
-
-
-def ensure_user_profile_columns(db: sqlite3.Connection) -> None:
-    columns = {row["name"] for row in db.execute("PRAGMA table_info(users)").fetchall()}
-    if "grade" not in columns:
-        db.execute("ALTER TABLE users ADD COLUMN grade TEXT NOT NULL DEFAULT ''")
-    if "program" not in columns:
-        db.execute("ALTER TABLE users ADD COLUMN program TEXT NOT NULL DEFAULT ''")
-    if "is_admin" not in columns:
-        db.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
-    if "is_active" not in columns:
-        db.execute("ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
-    if "privacy_consent_at" not in columns:
-        db.execute(
-            "ALTER TABLE users ADD COLUMN privacy_consent_at TEXT NOT NULL DEFAULT ''"
-        )
-    if "auth_sub" not in columns:
-        db.execute("ALTER TABLE users ADD COLUMN auth_sub TEXT")
-    db.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_auth_sub "
-        "ON users (auth_sub) WHERE auth_sub IS NOT NULL"
-    )
 
 
 def ensure_panas_mood_entries_schema(db: sqlite3.Connection) -> None:
@@ -613,29 +530,6 @@ def ensure_mood_entry_daily_note(db: sqlite3.Connection) -> None:
         )
 
 
-def ensure_default_settings(db: sqlite3.Connection) -> None:
-    now = datetime.now().isoformat(timespec="seconds")
-    db.execute(
-        """
-        INSERT OR IGNORE INTO app_settings (key, value, updated_at)
-        VALUES (?, ?, ?)
-        """,
-        (
-            REGISTRATION_IP_LIMIT_SETTING,
-            str(DEFAULT_REGISTRATION_IP_LIMIT),
-            now,
-        ),
-    )
-
-
-def prune_old_audit_rows(db: sqlite3.Connection) -> None:
-    cutoff = (datetime.now() - timedelta(days=AUDIT_RETENTION_DAYS)).isoformat(
-        timespec="seconds"
-    )
-    db.execute("DELETE FROM activity_logs WHERE created_at < ?", (cutoff,))
-    db.execute("DELETE FROM registration_attempts WHERE created_at < ?", (cutoff,))
-
-
 def prune_expired_sessions(db: sqlite3.Connection) -> None:
     now = int(datetime.now().timestamp())
     db.execute(
@@ -644,64 +538,33 @@ def prune_expired_sessions(db: sqlite3.Connection) -> None:
     )
 
 
-def maybe_prune_audit_rows(request: Request) -> None:
-    today = date.today().isoformat()
-    if getattr(request.app.state, "audit_pruned_on", None) == today:
-        return
-
-    db = get_db(request)
-    now = datetime.now()
-    cutoff = (now - timedelta(days=AUDIT_RETENTION_DAYS)).isoformat(timespec="seconds")
-    session_now = int(now.timestamp())
-    if isinstance(db, D1GatewayAdapter):
-        db.batch([
-            ("DELETE FROM activity_logs WHERE created_at < ?", (cutoff,)),
-            ("DELETE FROM registration_attempts WHERE created_at < ?", (cutoff,)),
-            ("DELETE FROM web_sessions WHERE idle_expires_at <= ? OR absolute_expires_at <= ?", (session_now, session_now)),
-        ])
-    else:
-        prune_old_audit_rows(db)
-        prune_expired_sessions(db)
-        db.commit()
-    request.app.state.audit_pruned_on = today
-
-
-def promote_configured_admin(db: sqlite3.Connection, nickname: str | None) -> None:
-    admin_nickname = (nickname or "").strip()
-    if admin_nickname:
-        db.execute(
-            "UPDATE users SET is_admin = 1 WHERE nickname = ?", (admin_nickname,)
-        )
-
-
 def get_current_user(request: Request) -> sqlite3.Row | None:
     cached_user = getattr(request.state, "user", _USER_NOT_LOADED)
     if cached_user is not _USER_NOT_LOADED:
         return cached_user
 
     user_id = request.session.get("user_id")
-    auth_sub = request.session.get("auth_sub")
-    legacy_auth = bool(request.app.state.config["LEGACY_AUTH_ENABLED"])
-    if user_id is None or (not auth_sub and not legacy_auth):
+    sub = request.session.get("sub")
+    if user_id is None or not sub:
         request.state.user = None
         return None
 
-    where_clause = "id = ? AND auth_sub = ?" if auth_sub else "id = ?"
-    parameters = (user_id, auth_sub) if auth_sub else (user_id,)
+    where_clause = "id = ? AND sub = ?" if sub else "id = ?"
+    parameters = (user_id, sub) if sub else (user_id,)
     request.state.user = (
         get_db(request)
         .execute(
             f"""
         SELECT
             id,
-            real_name,
+            username,
             nickname,
             grade,
             program,
             is_admin,
             is_active,
             privacy_consent_at,
-            auth_sub,
+            sub,
             created_at
         FROM users
         WHERE {where_clause}
@@ -725,7 +588,7 @@ def require_user(request: Request) -> sqlite3.Row | RedirectResponse:
     if status is None:
         config = request.app.state.config
         try:
-            status = read_account_status(config["OIDC_ISSUER"], config["OIDC_CLIENT_ID"], config["OIDC_CLIENT_SECRET"], user["auth_sub"])
+            status = read_account_status(config["OIDC_ISSUER"], config["OIDC_CLIENT_ID"], config["OIDC_CLIENT_SECRET"], user["sub"])
         except AccountStatusUnavailable:
             raise HTTPException(503, "账号中心暂时不可用，请稍后重试") from None
         request.state.central_account_status = status
@@ -733,6 +596,12 @@ def require_user(request: Request) -> sqlite3.Row | RedirectResponse:
         request.session.clear()
         request.state.user = None
         raise HTTPException(403, "账号已被全站封禁或停用")
+    if status.get("username") and (user["username"],user["nickname"]) != (status["username"],status["nickname"]):
+        db = get_db(request)
+        db.execute("UPDATE users SET username=?,nickname=? WHERE sub=?", (status["username"],status["nickname"],user["sub"]))
+        db.commit()
+        request.state.user = dict(user,username=status["username"],nickname=status["nickname"])
+        return request.state.user
     return user
 
 
@@ -767,145 +636,9 @@ def get_client_ip(request: Request) -> str:
     return direct_ip or "unknown"
 
 
-def get_app_setting(request: Request, key: str, default: str) -> str:
-    row = (
-        get_db(request)
-        .execute(
-            "SELECT value FROM app_settings WHERE key = ?",
-            (key,),
-        )
-        .fetchone()
-    )
-    if row is None:
-        return default
-    return str(row["value"])
-
-
-def set_app_setting(request: Request, key: str, value: str) -> None:
-    get_db(request).execute(
-        """
-        INSERT INTO app_settings (key, value, updated_at)
-        VALUES (?, ?, ?)
-        ON CONFLICT(key) DO UPDATE SET
-            value = excluded.value,
-            updated_at = excluded.updated_at
-        """,
-        (key, value, datetime.now().isoformat(timespec="seconds")),
-    )
-
-
-def get_registration_ip_limit(request: Request) -> int:
-    raw_value = get_app_setting(
-        request,
-        REGISTRATION_IP_LIMIT_SETTING,
-        str(DEFAULT_REGISTRATION_IP_LIMIT),
-    )
-    try:
-        limit = int(raw_value)
-    except ValueError:
-        return DEFAULT_REGISTRATION_IP_LIMIT
-    if limit < 1 or limit > REGISTRATION_IP_LIMIT_MAX:
-        return DEFAULT_REGISTRATION_IP_LIMIT
-    return limit
-
-
-def count_recent_registration_attempts(request: Request, ip_address: str) -> int:
-    cutoff = (datetime.now() - timedelta(hours=REGISTRATION_WINDOW_HOURS)).isoformat(
-        timespec="seconds"
-    )
-    return int(
-        get_db(request)
-        .execute(
-            """
-            SELECT COUNT(*) AS count
-            FROM registration_attempts
-            WHERE ip_address = ? AND created_at >= ?
-            """,
-            (ip_address, cutoff),
-        )
-        .fetchone()["count"]
-    )
-
-
-def create_registration_attempt(
-    request: Request,
-    ip_address: str,
-    nickname: str,
-    result: str,
-) -> int:
-    db = get_db(request)
-    sql = """
-        INSERT INTO registration_attempts
-            (ip_address, nickname, result, created_at)
-        VALUES (?, ?, ?, ?)
-        """
-    params = (
-            ip_address,
-            nickname,
-            result,
-            datetime.now().isoformat(timespec="seconds"),
-        )
-    if isinstance(db, D1GatewayAdapter):
-        row = db.execute(sql + " RETURNING id", params).fetchone()
-        if row is None:
-            raise sqlite3.OperationalError("registration attempt insert returned no id")
-        return int(row["id"])
-    cursor = db.execute(sql, params)
-    db.commit()
-    return int(cursor.lastrowid)
-
-
-def update_registration_attempt(
-    request: Request,
-    attempt_id: int,
-    result: str,
-    user_id: int | None = None,
-) -> None:
-    get_db(request).execute(
-        """
-        UPDATE registration_attempts
-        SET result = ?, user_id = ?
-        WHERE id = ?
-        """,
-        (result, user_id, attempt_id),
-    )
-    get_db(request).commit()
-
-
-def should_log_access(request: Request) -> bool:
-    return not request.url.path.startswith("/static/")
-
-
-def record_activity(
-    request: Request,
-    event_type: str,
-    action: str,
-    *,
-    status_code: int | None = None,
-    metadata: dict[str, Any] | None = None,
-    user_id: int | None = None,
-    user_nickname: str | None = None,
-    ip_address: str | None = None,
-) -> None:
-    current_user = None if user_id is not None else get_current_user(request)
-    if current_user is not None:
-        user_id = int(current_user["id"])
-        user_nickname = str(current_user["nickname"])
-    elif user_nickname is None:
-        user_nickname = ""
-
-    sql, params = _activity_insert_statement(
-        request,
-        event_type,
-        action,
-        status_code=status_code,
-        metadata=metadata,
-        user_id=user_id,
-        user_nickname=user_nickname,
-        ip_address=ip_address,
-    )
-    get_db(request).execute(sql, params)
-    get_db(request).commit()
+def record_activity(request, event_type, action, **kwargs):
+    # Only the operation code crosses the proxy boundary. Never log mood data.
+    request.state.audit_action = action
 
 
 def execute_with_activity(
@@ -920,107 +653,17 @@ def execute_with_activity(
     audit_only_if_user_exists: int | None = None,
     ip_address: str | None = None,
 ) -> list[Any]:
-    """Commit related mutations and their audit row as one database unit."""
+    request.state.audit_action = action
     db = get_db(request)
-    audit = _activity_insert_statement(
-        request, "operation", action, status_code=status_code, metadata=metadata,
-        user_id=user_id, user_nickname=user_nickname,
-        only_if_user_exists=audit_only_if_user_exists,
-        ip_address=ip_address,
-    )
     if isinstance(db, D1GatewayAdapter):
-        return db.batch([*statements, audit])
+        return db.batch(statements)
     try:
         cursors = [db.execute(sql, params) for sql, params in statements]
-        db.execute(*audit)
         db.commit()
         return cursors
     except Exception:
         db.rollback()
         raise
-
-
-def update_registration_attempt_with_activity(
-    request: Request,
-    attempt_id: int,
-    result: str,
-    action: str,
-    *,
-    status_code: int,
-    metadata: dict[str, Any],
-    ip_address: str,
-    user_id: int | None = None,
-    user_nickname: str | None = None,
-) -> None:
-    execute_with_activity(
-        request,
-        [("UPDATE registration_attempts SET result = ?, user_id = ? WHERE id = ?", (
-            result, user_id, attempt_id,
-        ))],
-        action,
-        status_code=status_code,
-        metadata=metadata,
-        user_id=user_id,
-        user_nickname=user_nickname,
-        ip_address=ip_address,
-    )
-
-
-def _activity_insert_statement(
-    request: Request,
-    event_type: str,
-    action: str,
-    *,
-    status_code: int | None = None,
-    metadata: dict[str, Any] | None = None,
-    user_id: int | None = None,
-    user_nickname: str | None = None,
-    ip_address: str | None = None,
-    only_if_user_exists: int | None = None,
-) -> tuple[str, tuple[Any, ...]]:
-    """Build the audit insert so D1 callers can include it in one batch."""
-    current_user = None if user_id is not None else get_current_user(request)
-    if current_user is not None:
-        user_id = int(current_user["id"])
-        user_nickname = str(current_user["nickname"])
-    elif user_nickname is None:
-        user_nickname = ""
-    sql = """
-        INSERT INTO activity_logs
-            (
-                user_id,
-                user_nickname,
-                ip_address,
-                method,
-                path,
-                status_code,
-                event_type,
-                action,
-                metadata,
-                created_at
-            )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """
-    params = (
-            user_id,
-            user_nickname or "",
-            ip_address or get_client_ip(request),
-            request.method,
-            request.url.path,
-            status_code,
-            event_type,
-            action,
-            json.dumps(metadata or {}, ensure_ascii=False, sort_keys=True),
-            datetime.now().isoformat(timespec="seconds"),
-        )
-    if only_if_user_exists is not None:
-        sql = sql.replace(
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? "
-            "WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)",
-        )
-        params = (*params, only_if_user_exists)
-    return sql, params
 
 
 def flash(request: Request, message: str, category: str = "message") -> None:
@@ -1110,7 +753,7 @@ def render_template(
 
     def accounts_avatar_url(user: sqlite3.Row | dict[str, Any]) -> str:
         try:
-            subject = str(user["auth_sub"] or "").strip()
+            subject = str(user["sub"] or "").strip()
         except (KeyError, TypeError, IndexError):
             subject = ""
         return f"{issuer}/avatars/{subject}" if subject else ""
@@ -1129,7 +772,6 @@ def render_template(
             "accounts_account_url": f"{issuer}/account",
             "accounts_logout_url": f"{issuer}/oauth/logout",
             "accounts_avatar_url": accounts_avatar_url,
-            "legacy_auth_enabled": request.app.state.config["LEGACY_AUTH_ENABLED"],
             "turnstile_site_key": request.app.state.config["TURNSTILE_SITE_KEY"],
             **(context or {}),
         },
@@ -1175,69 +817,28 @@ def request_return_url(request: Request) -> str:
     return safe_next_url(value)
 
 
-def unique_local_nickname(db: sqlite3.Connection, preferred: str, auth_sub: str) -> str:
-    base = preferred.strip()[:32] or f"user-{auth_sub[:8]}"
-    if db.execute("SELECT 1 FROM users WHERE nickname = ?", (base,)).fetchone() is None:
-        return base
-    suffix = f"-{auth_sub[:8]}"
-    candidate = base[: 32 - len(suffix)] + suffix
-    counter = 2
-    while db.execute("SELECT 1 FROM users WHERE nickname = ?", (candidate,)).fetchone():
-        suffix = f"-{auth_sub[:6]}-{counter}"
-        candidate = base[: 32 - len(suffix)] + suffix
-        counter += 1
-    return candidate
-
-
 def find_or_create_oidc_user(
     request: Request,
     userinfo: dict[str, Any],
 ) -> tuple[sqlite3.Row, bool]:
-    auth_sub = str(userinfo.get("sub", "")).strip()
+    sub = str(userinfo.get("sub", "")).strip()
     preferred = str(userinfo.get("preferred_username", "")).strip()
     display_name = str(userinfo.get("name", "")).strip() or preferred
-    if not auth_sub or not preferred:
+    if not sub or not preferred:
         raise ValueError("OIDC userinfo is missing sub or preferred_username")
     picture = str(userinfo.get("picture") or "").strip()
-    expected_picture = f"{request.app.state.config['OIDC_ISSUER']}/avatars/{auth_sub}"
+    expected_picture = f"{request.app.state.config['OIDC_ISSUER']}/avatars/{sub}"
     if picture and picture != expected_picture:
         raise ValueError("OIDC userinfo contains an untrusted picture URL")
     db = get_db(request)
-    user = db.execute("SELECT * FROM users WHERE auth_sub = ?", (auth_sub,)).fetchone()
-    if user:
-        return user, False
-
-    nickname = unique_local_nickname(db, preferred, auth_sub)
-    now = datetime.now().isoformat(timespec="seconds")
-    insert_sql = """
-        INSERT INTO users (
-            real_name, nickname, grade, program, is_admin, is_active,
-            privacy_consent_at, password_hash, auth_sub, created_at
-        ) VALUES (?, ?, '', '', 0, 1, '', '', ?, ?)
-        """
-    insert_params = (display_name[:64], nickname, auth_sub, now)
-    if isinstance(db, D1GatewayAdapter):
-        for _attempt in range(3):
-            cursor = db.execute(
-                insert_sql + " ON CONFLICT DO NOTHING RETURNING *", insert_params
-            )
-            user = cursor.fetchone()
-            if user is not None:
-                return user, True
-            user = db.execute(
-                "SELECT * FROM users WHERE auth_sub = ?", (auth_sub,)
-            ).fetchone()
-            if user is not None:
-                return user, False
-            # A different subject concurrently won the nickname. Recompute a
-            # subject-qualified candidate and retry without relying on lastrowid.
-            nickname = unique_local_nickname(db, preferred, auth_sub)
-            insert_params = (display_name[:64], nickname, auth_sub, now)
-        raise sqlite3.IntegrityError("OIDC user creation conflicted")
-    cursor = db.execute(insert_sql, insert_params)
+    before = db.execute("SELECT id FROM users WHERE sub=?", (sub,)).fetchone()
+    db.execute("""INSERT INTO users(username,nickname,sub,created_at,is_admin)
+                  VALUES (?,?,?,?,?) ON CONFLICT(sub) DO UPDATE SET
+                  username=excluded.username,nickname=excluded.nickname""",
+               (preferred, display_name, sub, datetime.now().isoformat(timespec="seconds"),
+                int(sub == request.app.state.config["ADMIN_SUB"])))
     db.commit()
-    user = db.execute("SELECT * FROM users WHERE id = ?", (cursor.lastrowid,)).fetchone()
-    return user, True
+    return db.execute("SELECT * FROM users WHERE sub=?", (sub,)).fetchone(), before is None
 
 
 async def oidc_jwks(request: Request, *, force_refresh: bool = False) -> dict[str, Any]:
@@ -1371,9 +972,6 @@ def register_routes(app: FastAPI) -> None:
             return RedirectResponse(next_url, status_code=302)
         config = request.app.state.config
         prompt = "none" if request.query_params.get("prompt") == "none" else None
-        screen_hint = (
-            "signup" if request.query_params.get("screen_hint") == "signup" else None
-        )
         if prompt is None:
             request.session.pop("sso_checked", None)
         if not config["OIDC_CLIENT_SECRET"]:
@@ -1393,8 +991,6 @@ def register_routes(app: FastAPI) -> None:
             extra = {}
             if prompt:
                 extra["prompt"] = prompt
-            if screen_hint:
-                extra["screen_hint"] = screen_hint
             return await request.app.state.oauth.nethub.authorize_redirect(
                 request, redirect_uri, **extra
             )
@@ -1462,7 +1058,7 @@ def register_routes(app: FastAPI) -> None:
             {
                 "user_id": int(user["id"]),
                 "nickname": str(user["nickname"]),
-                "auth_sub": str(user["auth_sub"]),
+                "sub": str(user["sub"]),
                 "oidc_sid": oidc_sid,
                 "_rotate": True,
             }
@@ -1521,31 +1117,18 @@ def register_routes(app: FastAPI) -> None:
         if claims.get("sid"):
             revoke_sql, revoke_params = "DELETE FROM web_sessions WHERE oidc_sid = ?", (str(claims["sid"]),)
         else:
-            revoke_sql, revoke_params = "DELETE FROM web_sessions WHERE auth_sub = ?", (str(claims["sub"]),)
+            revoke_sql, revoke_params = "DELETE FROM web_sessions WHERE sub = ?", (str(claims["sub"]),)
         # This per-request suffix proves which concurrent delivery won the JTI claim.
         received_at = datetime.now().isoformat(timespec="microseconds") + "-" + secrets.token_hex(8)
         cutoff = (datetime.now() - timedelta(days=1)).isoformat(timespec="seconds")
         if is_d1:
-            _audit_sql, audit_params = _activity_insert_statement(
-                request, "operation", "oidc_backchannel_logout", status_code=200,
-                metadata={"jti": str(claims["jti"]), "sid": claims.get("sid"), "sub": claims.get("sub")},
-            )
             conditional_revoke_sql = revoke_sql + (
                 " AND EXISTS (SELECT 1 FROM backchannel_logout_events "
                 "WHERE jti = ? AND received_at = ?)"
             )
-            conditional_audit_sql = """
-                INSERT INTO activity_logs
-                    (user_id, user_nickname, ip_address, method, path, status_code,
-                     event_type, action, metadata, created_at)
-                SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-                WHERE EXISTS (SELECT 1 FROM backchannel_logout_events
-                              WHERE jti = ? AND received_at = ?)
-            """
             cursors = db.batch([
                 ("INSERT OR IGNORE INTO backchannel_logout_events (jti, received_at) VALUES (?, ?)", (str(claims["jti"]), received_at)),
                 (conditional_revoke_sql, (*revoke_params, str(claims["jti"]), received_at)),
-                (conditional_audit_sql, (*audit_params, str(claims["jti"]), received_at)),
                 ("DELETE FROM backchannel_logout_events WHERE received_at < ?", (cutoff,)),
             ])
             cursor = cursors[1]
@@ -1555,11 +1138,6 @@ def register_routes(app: FastAPI) -> None:
                 "INSERT INTO backchannel_logout_events (jti, received_at) VALUES (?, ?)",
                 (str(claims["jti"]), received_at),
             )
-            audit_sql, audit_params = _activity_insert_statement(
-                request, "operation", "oidc_backchannel_logout", status_code=200,
-                metadata={"jti": str(claims["jti"]), "sid": claims.get("sid"), "sub": claims.get("sub")},
-            )
-            db.execute(audit_sql, audit_params)
         if not is_d1:
             db.execute(
                 "DELETE FROM backchannel_logout_events WHERE received_at < ?", (cutoff,)
@@ -1571,328 +1149,12 @@ def register_routes(app: FastAPI) -> None:
     async def auth_logged_out(request: Request):
         return render_template(request, "logged_out.html")
 
-    @app.api_route("/register", methods=["GET", "POST"], name="register")
-    async def register(request: Request):
-        if not request.app.state.config["LEGACY_AUTH_ENABLED"]:
-            if request.method == "POST":
-                return JSONResponse(
-                    {"error": "local_registration_disabled"}, status_code=410
-                )
-            return redirect_to(request, "login", next=request.query_params.get("next"))
-
-        if get_current_user(request) is not None:
-            return redirect_to(request, "profile")
-
-        if request.method == "POST":
-            form = await request.form()
-            real_name = str(form.get("real_name", "")).strip()
-            nickname = str(form.get("nickname", "")).strip()
-            grade = str(form.get("grade", "")).strip()
-            program = str(form.get("program", "")).strip()
-            password = str(form.get("password", ""))
-            privacy_consent = form.get("privacy_consent") == "yes"
-            ip_address = get_client_ip(request)
-            registration_limit = get_registration_ip_limit(request)
-            db = get_db(request)
-            rate_limit_audit_recorded = False
-            if isinstance(db, D1GatewayAdapter):
-                now = datetime.now()
-                cutoff = (now - timedelta(hours=REGISTRATION_WINDOW_HOURS)).isoformat(
-                    timespec="seconds"
-                )
-                reserved = db.execute(
-                    """
-                    INSERT INTO registration_attempts
-                        (ip_address, nickname, result, created_at)
-                    SELECT ?, ?, 'started', ?
-                    WHERE (
-                        SELECT COUNT(*) FROM registration_attempts
-                        WHERE ip_address = ? AND created_at >= ?
-                    ) < ?
-                    RETURNING id
-                    """,
-                    (
-                        ip_address,
-                        nickname,
-                        now.isoformat(timespec="seconds"),
-                        ip_address,
-                        cutoff,
-                        registration_limit,
-                    ),
-                ).fetchone()
-                if reserved is None:
-                    recent_attempts = count_recent_registration_attempts(
-                        request, ip_address
-                    )
-                    audit_sql, audit_params = _activity_insert_statement(
-                        request, "operation", "register_rate_limited", status_code=429,
-                        metadata={"nickname": nickname, "attempts_last_24h": recent_attempts + 1, "limit": registration_limit},
-                        ip_address=ip_address,
-                    )
-                    db.batch([
-                        ("INSERT INTO registration_attempts (ip_address, nickname, result, created_at) VALUES (?, ?, 'rate_limited', ?)", (
-                            ip_address, nickname, now.isoformat(timespec="seconds"),
-                        )),
-                        (audit_sql, audit_params),
-                    ])
-                    attempt_id = 0
-                    rate_limit_audit_recorded = True
-                else:
-                    attempt_id = int(reserved["id"])
-                    recent_attempts = registration_limit - 1
-            else:
-                recent_attempts = count_recent_registration_attempts(request, ip_address)
-                attempt_result = (
-                    "rate_limited" if recent_attempts >= registration_limit else "started"
-                )
-                attempt_id = create_registration_attempt(
-                    request,
-                    ip_address,
-                    nickname,
-                    attempt_result,
-                )
-
-            if recent_attempts >= registration_limit:
-                if not rate_limit_audit_recorded:
-                    record_activity(
-                        request,
-                        "operation",
-                        "register_rate_limited",
-                        status_code=429,
-                        metadata={
-                            "nickname": nickname,
-                            "attempts_last_24h": recent_attempts + 1,
-                            "limit": registration_limit,
-                        },
-                        ip_address=ip_address,
-                    )
-                flash(
-                    request,
-                    "该 IP 注册过于频繁，请 24 小时后再试或联系管理员。",
-                    "error",
-                )
-                return render_template(request, "register.html", status_code=429)
-
-            if not real_name or not nickname or not password:
-                update_registration_attempt_with_activity(
-                    request, attempt_id, "missing_fields",
-                    "register_failed",
-                    status_code=400,
-                    metadata={"reason": "missing_fields", "nickname": nickname},
-                    ip_address=ip_address,
-                )
-                flash(request, "姓名、昵称和密码都需要填写。", "error")
-                return render_template(request, "register.html")
-
-            if not privacy_consent:
-                update_registration_attempt_with_activity(
-                    request, attempt_id, "privacy_consent_missing",
-                    "register_failed",
-                    status_code=400,
-                    metadata={
-                        "reason": "privacy_consent_missing",
-                        "nickname": nickname,
-                    },
-                    ip_address=ip_address,
-                )
-                flash(
-                    request,
-                    "\u8bf7\u5148\u52fe\u9009\u9690\u79c1\u89c4\u5219\u540c\u610f\u9879\u3002",
-                    "error",
-                )
-                return render_template(request, "register.html")
-
-            if not is_valid_optional_choice(
-                grade, GRADES
-            ) or not is_valid_optional_choice(
-                program,
-                PROGRAMS,
-            ):
-                update_registration_attempt_with_activity(
-                    request, attempt_id, "invalid_profile",
-                    "register_failed",
-                    status_code=400,
-                    metadata={"reason": "invalid_profile", "nickname": nickname},
-                    ip_address=ip_address,
-                )
-                flash(request, "请选择有效的年级和项目。", "error")
-                return render_template(request, "register.html")
-
-            try:
-                db = get_db(request)
-                configured_admin = (
-                    request.app.state.config.get("ADMIN_NICKNAME") or ""
-                ).strip()
-                is_admin = int(bool(configured_admin) and nickname == configured_admin)
-                created_at = datetime.now().isoformat(timespec="seconds")
-                insert_sql = """
-                    INSERT INTO users
-                        (
-                            real_name,
-                            nickname,
-                            grade,
-                            program,
-                            is_admin,
-                            privacy_consent_at,
-                            password_hash,
-                            created_at
-                        )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """
-                insert_params = (
-                        real_name,
-                        nickname,
-                        grade,
-                        program,
-                        is_admin,
-                        created_at,
-                        generate_password_hash(password),
-                        created_at,
-                    )
-                if isinstance(db, D1GatewayAdapter):
-                    user_id = secrets.randbelow(2**62 - 1) + 1
-                    activity_sql, activity_params = _activity_insert_statement(
-                        request,
-                        "operation",
-                        "register_success",
-                        status_code=302,
-                        metadata={"nickname": nickname},
-                        user_id=user_id,
-                        user_nickname=nickname,
-                        ip_address=ip_address,
-                        only_if_user_exists=user_id,
-                    )
-                    results = db.batch(
-                        [
-                            (
-                                """
-                                INSERT INTO users
-                                    (id, real_name, nickname, grade, program, is_admin,
-                                     privacy_consent_at, password_hash, created_at)
-                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                                ON CONFLICT(nickname) DO NOTHING
-                                """,
-                                (user_id, *insert_params),
-                            ),
-                            (
-                                "UPDATE registration_attempts SET result = ?, user_id = ? "
-                                "WHERE id = ? AND EXISTS (SELECT 1 FROM users WHERE id = ?)",
-                                ("success", user_id, attempt_id, user_id),
-                            ),
-                            (activity_sql, activity_params),
-                        ]
-                    )
-                    if results[0].rowcount != 1:
-                        raise sqlite3.IntegrityError("duplicate nickname")
-                    user = {"id": user_id, "nickname": nickname}
-                else:
-                    db.execute(
-                        insert_sql,
-                        insert_params,
-                    )
-                    db.commit()
-                    user = db.execute(
-                        "SELECT id, nickname FROM users WHERE nickname = ?",
-                        (nickname,),
-                    ).fetchone()
-            except sqlite3.IntegrityError:
-                update_registration_attempt_with_activity(
-                    request, attempt_id, "duplicate_nickname",
-                    "register_failed",
-                    status_code=409,
-                    metadata={"reason": "duplicate_nickname", "nickname": nickname},
-                    ip_address=ip_address,
-                )
-                flash(request, "这个昵称已经被注册，请换一个。", "error")
-                return render_template(request, "register.html")
-
-            if not isinstance(db, D1GatewayAdapter):
-                update_registration_attempt_with_activity(
-                    request, attempt_id, "success",
-                    "register_success",
-                    status_code=302,
-                    metadata={"nickname": nickname},
-                    user_id=user["id"],
-                    user_nickname=user["nickname"],
-                    ip_address=ip_address,
-                )
-            request.session.clear()
-            request.session["user_id"] = user["id"]
-            request.session["nickname"] = user["nickname"]
-            request.session["_rotate"] = True
-            flash(request, "注册成功，欢迎开始记录今天的心情。", "success")
-            return redirect_to(request, "profile")
-
-        return render_template(request, "register.html")
-
-    @app.api_route("/login", methods=["GET", "POST"], name="login")
+    @app.get("/login", name="login")
     async def login(request: Request):
         if get_current_user(request) is not None:
             return RedirectResponse(
                 safe_next_url(request.query_params.get("next")), status_code=302
             )
-        if not request.app.state.config["LEGACY_AUTH_ENABLED"]:
-            if request.method == "POST":
-                return JSONResponse(
-                    {"error": "local_password_login_disabled"}, status_code=410
-                )
-            return render_template(request, "login.html")
-
-        if request.method == "POST":
-            form = await request.form()
-            nickname = str(form.get("nickname", "")).strip()
-            password = str(form.get("password", ""))
-            user = (
-                get_db(request)
-                .execute(
-                    "SELECT * FROM users WHERE nickname = ?",
-                    (nickname,),
-                )
-                .fetchone()
-            )
-
-            if user is None or not check_password_hash(user["password_hash"], password):
-                record_activity(
-                    request,
-                    "operation",
-                    "login_failed",
-                    status_code=401,
-                    metadata={"nickname": nickname},
-                )
-                flash(request, "昵称或密码不正确。", "error")
-                return render_template(request, "login.html")
-
-            if not user["is_active"]:
-                record_activity(
-                    request,
-                    "operation",
-                    "login_failed",
-                    status_code=403,
-                    metadata={"nickname": nickname, "reason": "account_disabled"},
-                    user_id=user["id"],
-                    user_nickname=user["nickname"],
-                )
-                flash(request, "这个账号已被停用，请联系管理员。", "error")
-                return render_template(request, "login.html", status_code=403)
-
-            request.session.clear()
-            request.session["user_id"] = user["id"]
-            request.session["nickname"] = user["nickname"]
-            request.session["_rotate"] = True
-            record_activity(
-                request,
-                "operation",
-                "login_success",
-                status_code=302,
-                metadata={"nickname": user["nickname"]},
-                user_id=user["id"],
-                user_nickname=user["nickname"],
-            )
-            next_url = request.query_params.get("next")
-            if not next_url or not next_url.startswith("/"):
-                next_url = url_path_for(request, "profile")
-            return RedirectResponse(url=next_url, status_code=302)
-
         return render_template(request, "login.html")
 
     @app.post("/logout", name="logout")
@@ -2012,148 +1274,6 @@ def register_routes(app: FastAPI) -> None:
         flash(request, "个人资料已更新。", "success")
         return redirect_to(request, "profile")
 
-    @app.post("/profile/nickname", name="update_nickname")
-    async def update_nickname(request: Request):
-        user = require_user(request)
-        if isinstance(user, RedirectResponse):
-            return user
-
-        form = await request.form()
-        new_nickname = str(form.get("nickname", "")).strip()
-        if not new_nickname:
-            record_activity(
-                request,
-                "operation",
-                "nickname_update_failed",
-                status_code=400,
-                metadata={"reason": "missing_nickname"},
-                user_id=user["id"],
-                user_nickname=user["nickname"],
-            )
-            flash(request, "新昵称不能为空。", "error")
-            return redirect_to(request, "profile")
-
-        if new_nickname == user["nickname"]:
-            record_activity(
-                request,
-                "operation",
-                "nickname_update_skipped",
-                status_code=302,
-                metadata={"reason": "unchanged"},
-                user_id=user["id"],
-                user_nickname=user["nickname"],
-            )
-            flash(request, "昵称没有变化。", "success")
-            return redirect_to(request, "profile")
-
-        try:
-            execute_with_activity(
-                request,
-                [("UPDATE users SET nickname = ? WHERE id = ?", (new_nickname, user["id"]))],
-                "nickname_updated",
-                status_code=302,
-                metadata={"old_nickname": user["nickname"], "new_nickname": new_nickname},
-                user_id=user["id"],
-                user_nickname=new_nickname,
-                audit_only_if_user_exists=user["id"],
-            )
-        except sqlite3.IntegrityError:
-            record_activity(
-                request,
-                "operation",
-                "nickname_update_failed",
-                status_code=409,
-                metadata={"reason": "duplicate_nickname"},
-                user_id=user["id"],
-                user_nickname=user["nickname"],
-            )
-            flash(request, "这个昵称已经被使用，请换一个。", "error")
-            return redirect_to(request, "profile")
-
-        request.session["nickname"] = new_nickname
-        request.state.user = None
-        flash(request, "昵称已更新。", "success")
-        return redirect_to(request, "profile")
-
-    @app.post("/profile/password", name="update_password")
-    async def update_password(request: Request):
-        if not request.app.state.config["LEGACY_AUTH_ENABLED"]:
-            return JSONResponse(
-                {"error": "local_password_management_disabled"}, status_code=410
-            )
-
-        user = require_user(request)
-        if isinstance(user, RedirectResponse):
-            return user
-
-        form = await request.form()
-        current_password = str(form.get("current_password", ""))
-        new_password = str(form.get("new_password", ""))
-        confirm_password = str(form.get("confirm_password", ""))
-
-        if not current_password or not new_password or not confirm_password:
-            record_activity(
-                request,
-                "operation",
-                "password_update_failed",
-                status_code=400,
-                metadata={"reason": "missing_fields"},
-                user_id=user["id"],
-                user_nickname=user["nickname"],
-            )
-            flash(request, "当前密码、新密码和确认密码都需要填写。", "error")
-            return redirect_to(request, "profile")
-
-        if new_password != confirm_password:
-            record_activity(
-                request,
-                "operation",
-                "password_update_failed",
-                status_code=400,
-                metadata={"reason": "password_mismatch"},
-                user_id=user["id"],
-                user_nickname=user["nickname"],
-            )
-            flash(request, "两次输入的新密码不一致。", "error")
-            return redirect_to(request, "profile")
-
-        db_user = (
-            get_db(request)
-            .execute(
-                "SELECT password_hash FROM users WHERE id = ?",
-                (user["id"],),
-            )
-            .fetchone()
-        )
-        if db_user is None or not check_password_hash(
-            db_user["password_hash"], current_password
-        ):
-            record_activity(
-                request,
-                "operation",
-                "password_update_failed",
-                status_code=401,
-                metadata={"reason": "bad_current_password"},
-                user_id=user["id"],
-                user_nickname=user["nickname"],
-            )
-            flash(request, "当前密码不正确。", "error")
-            return redirect_to(request, "profile")
-
-        execute_with_activity(
-            request,
-            [("UPDATE users SET password_hash = ? WHERE id = ?", (
-                generate_password_hash(new_password), user["id"]
-            ))],
-            "password_updated",
-            status_code=302,
-            user_id=user["id"],
-            user_nickname=user["nickname"],
-            audit_only_if_user_exists=user["id"],
-        )
-        flash(request, "密码已更新，请使用新密码登录。", "success")
-        return redirect_to(request, "profile")
-
     @app.api_route("/mood-report", methods=["GET", "POST"], name="mood_report")
     async def mood_report(request: Request):
         user = require_privacy_consent(request)
@@ -2270,30 +1390,7 @@ def register_routes(app: FastAPI) -> None:
                     date.today().isoformat(),
                     now.isoformat(timespec="seconds"),
             )
-            activity_sql, activity_params = _activity_insert_statement(
-                request,
-                "operation",
-                "mood_report_created",
-                status_code=302,
-                metadata={
-                    "entry_date": date.today().isoformat(),
-                    "positive_score": scores["positive_score"],
-                    "negative_score": scores["negative_score"],
-                    "mood_score": scores["mood_score"],
-                },
-                user_id=user["id"],
-                user_nickname=user["nickname"],
-                only_if_user_exists=user["id"],
-            )
-            db = get_db(request)
-            if str(request.app.state.config.get("DB_BACKEND") or "sqlite").lower() == "d1":
-                # D1 commits every statement individually; keep the mood row and
-                # its audit event atomic by sending one explicit batch.
-                db.batch([(mood_sql, mood_params), (activity_sql, activity_params)])
-            else:
-                db.execute(mood_sql, mood_params)
-                db.execute(activity_sql, activity_params)
-                db.commit()
+            execute_with_activity(request, [(mood_sql, mood_params)], "mood_report_created")
             balance_label = (
                 f"{scores['balance_score']:+d}" if scores["balance_score"] else "0"
             )
@@ -2465,132 +1562,6 @@ def register_routes(app: FastAPI) -> None:
             },
         )
 
-    @app.api_route("/admin/settings", methods=["GET", "POST"], name="admin_settings")
-    async def admin_settings(request: Request):
-        user = require_admin(request)
-        if isinstance(user, RedirectResponse):
-            return user
-
-        if request.method == "POST":
-            form = await request.form()
-            raw_limit = str(form.get("registration_ip_limit_per_24h", "")).strip()
-            try:
-                registration_limit = int(raw_limit)
-            except ValueError:
-                registration_limit = 0
-
-            if registration_limit < 1 or registration_limit > REGISTRATION_IP_LIMIT_MAX:
-                record_activity(
-                    request,
-                    "operation",
-                    "admin_settings_update_failed",
-                    status_code=400,
-                    metadata={"reason": "invalid_registration_limit"},
-                    user_id=user["id"],
-                    user_nickname=user["nickname"],
-                )
-                flash(request, "注册限制需要填写 1 到 100 之间的整数。", "error")
-                return redirect_to(request, "admin_settings")
-
-            setting_sql = """
-                INSERT INTO app_settings (key, value, updated_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(key) DO UPDATE SET
-                    value = excluded.value,
-                    updated_at = excluded.updated_at
-            """
-            execute_with_activity(
-                request,
-                [(setting_sql, (
-                    REGISTRATION_IP_LIMIT_SETTING,
-                    str(registration_limit),
-                    datetime.now().isoformat(timespec="seconds"),
-                ))],
-                "admin_settings_updated",
-                status_code=302,
-                metadata={REGISTRATION_IP_LIMIT_SETTING: registration_limit},
-                user_id=user["id"],
-                user_nickname=user["nickname"],
-                audit_only_if_user_exists=user["id"],
-            )
-            flash(request, "管理员设置已更新。", "success")
-            return redirect_to(request, "admin_settings")
-
-        return render_template(
-            request,
-            "admin_settings.html",
-            {
-                "active_page": "admin_settings",
-                "registration_ip_limit": get_registration_ip_limit(request),
-                "registration_ip_limit_max": REGISTRATION_IP_LIMIT_MAX,
-                "recent_entries": [],
-            },
-        )
-
-    @app.get("/admin/activity", name="admin_activity")
-    async def admin_activity(request: Request):
-        user = require_admin(request)
-        if isinstance(user, RedirectResponse):
-            return user
-
-        filters = {
-            "user_id": request.query_params.get("user_id", "").strip(),
-            "ip": request.query_params.get("ip", "").strip(),
-            "q": request.query_params.get("q", "").strip(),
-        }
-        requested_page, page_size = parse_admin_pagination(request)
-        activity_summary = get_activity_log_summary(request, filters)
-        pagination = build_pagination(
-            request, int(activity_summary["activity_count"]), requested_page, page_size
-        )
-        return render_template(
-            request,
-            "admin_activity.html",
-            {
-                "active_page": "admin_activity",
-                "activity_logs": get_activity_logs(
-                    request, filters, limit=page_size, offset=pagination["offset"]
-                ),
-                "activity_user_stats": get_activity_user_stats(request),
-                "filters": filters,
-                "pagination": pagination,
-                "recent_entries": [],
-            },
-        )
-
-    @app.get("/admin/activity/user", name="admin_activity_user_detail")
-    async def admin_activity_user_detail(request: Request):
-        user = require_admin(request)
-        if isinstance(user, RedirectResponse):
-            return user
-
-        user_key = request.query_params.get("user_id", "").strip()
-        if not user_key:
-            flash(request, "请选择要查看动态的用户。", "error")
-            return redirect_to(request, "admin_activity")
-
-        filters = {"user_id": user_key, "ip": "", "q": ""}
-        requested_page, page_size = parse_admin_pagination(request)
-        activity_summary = get_activity_log_summary(request, filters)
-        pagination = build_pagination(
-            request, int(activity_summary["activity_count"]), requested_page, page_size
-        )
-        activity_logs = get_activity_logs(
-            request, filters, limit=page_size, offset=pagination["offset"]
-        )
-        return render_template(
-            request,
-            "admin_activity_user.html",
-            {
-                "active_page": "admin_activity",
-                "activity_target": get_activity_user_target(request, user_key),
-                "activity_logs": activity_logs,
-                "latest_activity_at": activity_summary["latest_activity_at"],
-                "pagination": pagination,
-                "recent_entries": [],
-            },
-        )
-
     @app.post("/admin/users/delete", name="delete_users")
     async def delete_users(request: Request):
         user = require_admin(request)
@@ -2675,8 +1646,6 @@ def register_routes(app: FastAPI) -> None:
         delete_statements = [
             (f"DELETE FROM mood_entries WHERE user_id IN ({target_placeholders})", target_params),
             (f"DELETE FROM legacy_mood_entries WHERE user_id IN ({target_placeholders})", target_params),
-            (f"UPDATE registration_attempts SET user_id = NULL WHERE user_id IN ({target_placeholders})", target_params),
-            (f"UPDATE activity_logs SET user_id = NULL WHERE user_id IN ({target_placeholders})", target_params),
             (f"DELETE FROM users WHERE id IN ({target_placeholders})", target_params),
         ]
         execute_with_activity(
@@ -3051,7 +2020,7 @@ def admin_user_filter(search_query: str) -> tuple[str, tuple[str, ...]]:
     nickname_query = f"%{search_query.removeprefix('@')}%"
     return (
         """
-        WHERE users.real_name LIKE ?
+        WHERE users.username LIKE ?
            OR users.nickname LIKE ?
            OR users.grade LIKE ?
            OR users.program LIKE ?
@@ -3079,14 +2048,14 @@ def get_admin_users(
     sql = """
     SELECT
         users.id,
-        users.real_name,
+        users.username,
         users.nickname,
         users.grade,
         users.program,
         users.is_admin,
         users.is_active,
         users.created_at,
-        users.auth_sub,
+        users.sub,
         (
             SELECT COUNT(*) FROM mood_entries
             WHERE mood_entries.user_id = users.id
@@ -3122,14 +2091,14 @@ def get_admin_user(request: Request, user_id: int) -> sqlite3.Row | None:
         """
         SELECT
             users.id,
-            users.real_name,
+            users.username,
             users.nickname,
             users.grade,
             users.program,
             users.is_admin,
             users.is_active,
             users.created_at,
-            users.auth_sub,
+            users.sub,
             (
                 SELECT COUNT(*) FROM mood_entries
                 WHERE mood_entries.user_id = users.id
@@ -3209,225 +2178,6 @@ def get_admin_user_records(
     entries = [record for record in records if record["record_group"] == 0]
     legacy_entries = [record for record in records if record["record_group"] == 1]
     return entries, legacy_entries
-
-
-def get_activity_user_target(request: Request, user_key: str) -> dict[str, Any]:
-    normalized_key = user_key.strip()
-    if normalized_key.lower() == "anonymous":
-        return {
-            "label": "匿名访问",
-            "subtitle": "未登录或未绑定用户的访问动态",
-            "profile_user_id": None,
-        }
-
-    db = get_db(request)
-    if normalized_key.startswith("@"):
-        nickname = normalized_key.removeprefix("@").strip()
-        user = db.execute(
-            "SELECT id, real_name, nickname FROM users WHERE nickname = ?",
-            (nickname,),
-        ).fetchone()
-        if user is not None:
-            return {
-                "label": str(user["real_name"]),
-                "subtitle": f"@{user['nickname']}",
-                "profile_user_id": int(user["id"]),
-            }
-        return {
-            "label": f"@{nickname}" if nickname else "历史昵称",
-            "subtitle": "按日志中保留的历史昵称匹配",
-            "profile_user_id": None,
-        }
-
-    try:
-        user_id = int(normalized_key)
-    except ValueError:
-        return {
-            "label": normalized_key,
-            "subtitle": "按用户关键词匹配",
-            "profile_user_id": None,
-        }
-
-    user = db.execute(
-        "SELECT id, real_name, nickname FROM users WHERE id = ?",
-        (user_id,),
-    ).fetchone()
-    if user is None:
-        return {
-            "label": f"用户 #{user_id}",
-            "subtitle": "没有找到这个用户的资料，但仍会显示匹配到的动态",
-            "profile_user_id": None,
-        }
-
-    return {
-        "label": str(user["real_name"]),
-        "subtitle": f"@{user['nickname']}",
-        "profile_user_id": int(user["id"]),
-    }
-
-
-def activity_log_filter(
-    filters: dict[str, str] | None = None,
-) -> tuple[str, list[Any]]:
-    filters = filters or {}
-    clauses: list[str] = []
-    params: list[Any] = []
-
-    user_id = filters.get("user_id", "").strip()
-    if user_id:
-        if user_id.lower() == "anonymous":
-            clauses.append("activity_logs.user_id IS NULL")
-        else:
-            try:
-                selected_user_id = int(user_id)
-            except ValueError:
-                like_query = f"%{user_id}%"
-                nickname_query = f"%{user_id.removeprefix('@')}%"
-                clauses.append(
-                    """
-                    (
-                        users.real_name LIKE ?
-                        OR users.nickname LIKE ?
-                        OR activity_logs.user_nickname LIKE ?
-                    )
-                    """
-                )
-                params.extend([like_query, nickname_query, nickname_query])
-            else:
-                clauses.append("activity_logs.user_id = ?")
-                params.append(selected_user_id)
-
-    ip_filter = filters.get("ip", "").strip()
-    if ip_filter:
-        clauses.append("activity_logs.ip_address LIKE ?")
-        params.append(f"%{ip_filter}%")
-
-    search_query = filters.get("q", "").strip()
-    if search_query:
-        like_query = f"%{search_query}%"
-        nickname_query = f"%{search_query.removeprefix('@')}%"
-        clauses.append(
-            """
-            (
-                activity_logs.action LIKE ?
-                OR activity_logs.path LIKE ?
-                OR activity_logs.method LIKE ?
-                OR activity_logs.event_type LIKE ?
-                OR activity_logs.ip_address LIKE ?
-                OR activity_logs.user_nickname LIKE ?
-                OR users.real_name LIKE ?
-                OR users.nickname LIKE ?
-                OR activity_logs.metadata LIKE ?
-            )
-            """
-        )
-        params.extend(
-            [
-                like_query,
-                like_query,
-                like_query,
-                like_query,
-                like_query,
-                nickname_query,
-                like_query,
-                nickname_query,
-                like_query,
-            ]
-        )
-
-    where_sql = " WHERE " + " AND ".join(clauses) if clauses else ""
-    return where_sql, params
-
-
-def get_activity_log_summary(
-    request: Request,
-    filters: dict[str, str] | None = None,
-) -> sqlite3.Row:
-    where_sql, params = activity_log_filter(filters)
-    row = get_db(request).execute(
-        f"""
-        SELECT
-            COUNT(*) AS activity_count,
-            MAX(activity_logs.created_at) AS latest_activity_at
-        FROM activity_logs
-        LEFT JOIN users ON users.id = activity_logs.user_id
-        {where_sql}
-        """,
-        tuple(params),
-    ).fetchone()
-    return row
-
-
-def get_activity_logs(
-    request: Request,
-    filters: dict[str, str] | None = None,
-    limit: int = 200,
-    offset: int = 0,
-) -> list[sqlite3.Row]:
-    where_sql, params = activity_log_filter(filters)
-    sql = f"""
-    SELECT
-        activity_logs.id,
-        activity_logs.user_id,
-        activity_logs.user_nickname,
-        activity_logs.ip_address,
-        activity_logs.method,
-        activity_logs.path,
-        activity_logs.status_code,
-        activity_logs.event_type,
-        activity_logs.action,
-        activity_logs.metadata,
-        activity_logs.created_at,
-        users.real_name,
-        users.nickname
-    FROM activity_logs
-    LEFT JOIN users ON users.id = activity_logs.user_id
-    {where_sql}
-    ORDER BY activity_logs.created_at DESC, activity_logs.id DESC
-    LIMIT ? OFFSET ?
-    """
-    params.extend([limit, offset])
-    return get_db(request).execute(sql, tuple(params)).fetchall()
-
-
-def get_recent_activity_logs(
-    request: Request,
-    *,
-    user_id: int,
-    limit: int = 8,
-) -> list[sqlite3.Row]:
-    return get_activity_logs(request, {"user_id": str(user_id)}, limit=limit)
-
-
-def get_activity_user_stats(
-    request: Request,
-    limit: int = 50,
-) -> list[sqlite3.Row]:
-    return (
-        get_db(request)
-        .execute(
-            """
-        SELECT
-            activity_logs.user_id,
-            COALESCE(NULLIF(users.real_name, ''), '匿名访问') AS real_name,
-            COALESCE(
-                NULLIF(users.nickname, ''),
-                NULLIF(activity_logs.user_nickname, ''),
-                'anonymous'
-            ) AS nickname,
-            COUNT(*) AS activity_count,
-            COUNT(DISTINCT activity_logs.ip_address) AS ip_count,
-            MAX(activity_logs.created_at) AS latest_activity_at
-        FROM activity_logs
-        LEFT JOIN users ON users.id = activity_logs.user_id
-        GROUP BY activity_logs.user_id
-        ORDER BY latest_activity_at DESC, activity_count DESC
-        LIMIT ?
-        """,
-            (limit,),
-        )
-        .fetchall()
-    )
 
 
 def parse_month(month_value: str | None) -> date:
