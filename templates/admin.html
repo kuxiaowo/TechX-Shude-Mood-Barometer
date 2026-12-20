@@ -6,9 +6,8 @@
 {% block content %}
 <section class="admin-console-heading">
   <div>
-    <p class="eyebrow">Control room</p>
+    <p class="eyebrow">管理控制台</p>
     <h1>用户管理</h1>
-    <p>在一个界面里查看用户状态、量表记录并执行账号控制。</p>
   </div>
 </section>
 
@@ -42,8 +41,9 @@
   data-confirm="确定删除选中的用户吗？该操作会同时删除这些用户的心情记录。"
 >
   <div class="admin-bulk-actions">
+    <label class="page-select"><input type="checkbox" data-select-page> 全选本页</label>
+    <output data-selected-count aria-live="polite">已选 0 人</output>
     <button class="danger-button compact" type="submit">删除选中用户</button>
-    <span>当前登录账号不会被删除；访问动态会保留为审计记录。</span>
   </div>
 
   <section class="admin-user-panel" aria-label="用户列表">

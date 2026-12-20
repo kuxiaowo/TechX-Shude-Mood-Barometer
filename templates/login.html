@@ -14,18 +14,18 @@
     <div class="auth-panel">
       <a class="brand" href="{{ url_for('login') }}"><span class="brand-tech">Tech</span><span class="brand-x">X</span>心情晴雨表</a>
       <div class="auth-heading">
-        <p class="eyebrow">NETHUB ACCOUNT</p>
+        <img src="{{ url_for('static', filename='weather.svg') }}" width="58" height="58" alt="">
         <h1>统一登录</h1>
       </div>
 
       {% include "_flash.html" %}
 
       <div class="nethub-auth-action">
-        <p>本网站使用 NetHub 账号登录，请前往账号管理界面</p>
+        <p>记录今天的心情，回看一段时间里的变化。</p>
         <a
           class="primary-button nethub-auth-button"
           href="{{ url_for('auth_login', next=request.query_params.get('next')) }}"
-        >登录 NetHub 账号后继续</a>
+        >使用 NetHub 账号登录 →</a>
       </div>
     </div>
   </section>

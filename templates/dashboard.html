@@ -3,62 +3,15 @@
 {% block body_class %}dashboard-page{% endblock %}
 
 {% block body %}
-<div class="dashboard-shell">
-  <aside class="sidebar">
-    <a class="sidebar-brand" href="{{ url_for('profile') }}">
-      <span><span class="brand-tech">Tech</span><span class="brand-x">X</span>心情晴雨表</span>
-    </a>
-
-    <nav class="nav-list" aria-label="主导航">
-      <a class="nav-item {% if active_page == 'profile' %}is-active{% endif %}" href="{{ url_for('profile') }}">
-        <span>个人资料</span>
-      </a>
-      <a class="nav-item {% if active_page == 'mood_report' %}is-active{% endif %}" href="{{ url_for('mood_report') }}">
-        <span>心情量表</span>
-      </a>
-      <a class="nav-item {% if active_page == 'mood_calendar' %}is-active{% endif %}" href="{{ url_for('mood_calendar') }}">
-        <span>心情日历</span>
-      </a>
-      <a class="nav-item {% if active_page == 'mood_trends' %}is-active{% endif %}" href="{{ url_for('mood_trends') }}">
-        <span>心情趋势</span>
-      </a>
-      <a class="nav-item {% if active_page == 'mood_history' %}is-active{% endif %}" href="{{ url_for('mood_history') }}">
-        <span>历史记录</span>
-      </a>
-      {% if current_user["is_admin"] %}
-        <a class="nav-item" href="{{ url_for('admin_dashboard') }}">
-          <span>管理控制台</span>
-        </a>
-      {% endif %}
-    </nav>
-
-    <a class="primary-button account-center-button" href="{{ accounts_account_url }}" target="_blank" rel="noopener noreferrer" role="button"><span>前往账户中心</span><span aria-hidden="true">↗</span></a>
-    <form class="logout-form" method="post" action="{{ url_for('logout') }}">
-      <button class="ghost-button" type="submit">退出登录</button>
-    </form>
-
-    <div class="sidebar-user">
-      <div class="avatar central-avatar">
-        {{ current_user["nickname"][:1] }}
-        {% if accounts_avatar_url(current_user) %}<img src="{{ accounts_avatar_url(current_user) }}" alt="" onerror="this.remove()">{% endif %}
-      </div>
-      <div>
-        <strong>{{ current_user["nickname"] }}</strong>
-        <span>@{{ current_user["username"] }}</span>
-      </div>
-    </div>
-  </aside>
-
+{% include "_topbar.html" %}
+<div class="weather-layout{% if active_page == 'profile' %} with-recent{% endif %}">
   <main class="content-card {% block content_card_class %}{% endblock %}">
     {% include "_flash.html" %}
     {% block content %}{% endblock %}
   </main>
 
-  <aside class="support-panel">
-    <h2>填写提示</h2>
-    <p>量表共 10 项，按今天的真实感受选择。每天可以填写多次，日历显示当天最后一次结果。</p>
-    <a class="outline-button" href="{{ url_for('mood_report') }}">填写今日量表</a>
-
+  {% if active_page == 'profile' %}
+  <aside class="record-panel">
     <div class="recent-block">
       <div class="recent-header">
         <h3>最近记录</h3>
@@ -84,6 +37,7 @@
       {% endif %}
     </div>
   </aside>
+  {% endif %}
 </div>
 
 {% if current_user and not current_user["privacy_consent_at"] %}

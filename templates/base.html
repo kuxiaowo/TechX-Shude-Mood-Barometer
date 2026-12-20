@@ -3,9 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="{{ url_for('static', filename='weather.svg') }}">
   <title>{% block title %}TechX心情晴雨表{% endblock %}</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v=common-app-refresh1">
-  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}?v=sky-3">
+  <script src="{{ url_for('static', filename='app.js') }}?v=sky-2" defer></script>
   {% block extra_head %}{% endblock %}
   <script src="/__nethub/client.js?v=1" defer></script>
 </head>

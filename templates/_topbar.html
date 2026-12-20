@@ -1,0 +1,33 @@
+<header class="sky-header">
+  <div class="sky-bar">
+    <a class="sky-brand" href="{{ url_for('profile') }}">
+      <img src="{{ url_for('static', filename='weather.svg') }}" alt="" width="38" height="38">
+      <span><span class="brand-tech">Tech</span><span class="brand-x">X</span> 心情晴雨表</span>
+    </a>
+    <nav aria-label="{{ '管理员导航' if console else '主导航' }}" class="sky-nav">
+      {% if console %}
+        <a href="{{ url_for('admin_dashboard') }}" aria-current="page">用户管理</a>
+        <a href="{{ accounts_account_url[:-8] }}/admin/analytics?site=techx">统一审计 ↗</a>
+        <a href="{{ url_for('profile') }}">返回用户端</a>
+      {% else %}
+        {% for endpoint, label in [('profile','个人资料'), ('mood_report','心情量表'), ('mood_calendar','心情日历'), ('mood_trends','心情趋势'), ('mood_history','历史记录')] %}
+          <a href="{{ url_for(endpoint) }}" {% if active_page == endpoint %}aria-current="page"{% endif %}>{{ label }}</a>
+        {% endfor %}
+        {% if current_user["is_admin"] %}<a class="console-link" href="{{ url_for('admin_dashboard') }}">管理控制台</a>{% endif %}
+      {% endif %}
+    </nav>
+    <details class="sky-account">
+      <summary aria-label="账户菜单">
+        <span class="central-avatar">{{ current_user["nickname"][:1] }}{% if accounts_avatar_url(current_user) %}<img src="{{ accounts_avatar_url(current_user) }}" alt="" onerror="this.remove()">{% endif %}</span>
+        <strong>{{ current_user["nickname"] }}</strong>
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.6" fill="none"/></svg>
+      </summary>
+      <div class="sky-menu">
+        <span>@{{ current_user["username"] }}</span>
+        <a href="{{ accounts_account_url }}" target="_blank" rel="noopener noreferrer">前往账户中心 ↗</a>
+        {% if current_user["is_admin"] and not console %}<a class="console-link" href="{{ url_for('admin_dashboard') }}">管理控制台</a>{% endif %}
+        <form method="post" action="{{ url_for('logout') }}"><button type="submit">退出登录</button></form>
+      </div>
+    </details>
+  </div>
+</header>
