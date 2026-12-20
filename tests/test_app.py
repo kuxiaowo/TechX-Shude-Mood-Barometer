@@ -1,6 +1,8 @@
+import json
 import sqlite3
 import sys
 from datetime import datetime, timedelta
+from html import unescape
 from pathlib import Path
 
 import pytest
@@ -228,7 +230,9 @@ def test_configured_admin_user_can_view_admin_dashboard(app, client):
     assert "管理控制台" in dashboard.text
     assert "返回用户端" in dashboard.text
     assert "前往账户中心" in dashboard.text
-    assert "admin-console-account-button" in dashboard.text
+    assert 'class="sky-account"' in dashboard.text
+    assert 'data-select-page' in dashboard.text
+    assert 'data-selected-count' in dashboard.text
     assert "搜索用户" in dashboard.text
     assert "admin-user-row" in dashboard.text
     assert "admin-user" in dashboard.text
@@ -691,10 +695,13 @@ def test_mood_submission_keeps_history_and_calendar_uses_latest_score_only(app, 
     html = second.text
     grid_html = calendar_grid(html)
 
-    assert 'style="--score: 25"' in grid_html
-    assert 'style="--score: 88"' not in grid_html
-    assert "↘" in grid_html
-    assert "😄" not in grid_html
+    assert grid_html.count("data-answers=") == 1
+    assert "↘" not in grid_html
+    assert 'id="mood-rules"' in html
+    assert 'data-modal-target="mood-rules"' in html
+    assert "mood-calendar.js" in html
+    answers = grid_html.split('data-answers="', 1)[1].split('"', 1)[0]
+    assert json.loads(unescape(answers)) == calculate_panas_scores(panas_data(2, 4))["responses"]
     assert rows(app, "SELECT COUNT(*) AS count FROM mood_entries")[0]["count"] == 2
 
     profile = client.get("/profile")
@@ -710,7 +717,7 @@ def test_mood_submission_keeps_history_and_calendar_uses_latest_score_only(app, 
     assert trends.text.count("data-mood-chart") == 2
     assert '"score": 25' in trends.text
     assert '"score": 88' not in trends.text
-    assert 'class="nav-item is-active" href="/mood-trends"' in trends.text
+    assert 'href="/mood-trends" aria-current="page"' in trends.text
 
 
 def test_recent_sidebar_limits_to_three_and_history_page_shows_all(app, client):
@@ -741,35 +748,15 @@ def test_recent_sidebar_limits_to_three_and_history_page_shows_all(app, client):
     assert f'href="/mood-history#entry-{latest_entry["id"]}"' in grid_html
 
 
-def test_scroll_lists_adapt_to_available_card_height_and_calendar_links_have_no_hover_underline():
+def test_document_scrolling_and_calendar_links_have_no_hover_underline():
     styles = Path("static/styles.css").read_text(encoding="utf-8")
 
-    shell_rule_start = styles.index(".dashboard-shell {")
-    shell_rule_end = styles.index("}", shell_rule_start)
-    shell_rule = styles[shell_rule_start:shell_rule_end]
-    assert "height: calc(100vh - (var(--shell-margin) * 2));" in shell_rule
-    assert "min-height: 0;" in shell_rule
-
-    card_rule_start = styles.index(".content-card.adaptive-scroll-card {")
-    card_rule_end = styles.index("}", card_rule_start)
-    card_rule = styles[card_rule_start:card_rule_end]
-    assert "display: flex;" in card_rule
-    assert "overflow: hidden;" in card_rule
-    assert "height:" not in card_rule
-
-    history_rule_start = styles.index(".history-entry-list {")
-    history_rule_end = styles.index("}", history_rule_start)
-    history_rule = styles[history_rule_start:history_rule_end]
-    assert "max-height: none;" in history_rule
-    assert "overflow-y: auto;" in history_rule
-    assert "overscroll-behavior: contain;" in history_rule
-
-    history_flex_rule_start = styles.index(
-        ".adaptive-scroll-card > .history-entry-list {"
-    )
-    history_flex_rule_end = styles.index("}", history_flex_rule_start)
-    history_flex_rule = styles[history_flex_rule_start:history_flex_rule_end]
-    assert "flex: 1 1 auto;" in history_flex_rule
+    header = styles.split(".sky-header {", 1)[1].split("}", 1)[0]
+    assert "position: sticky;" in header
+    layout = styles.split(".weather-layout, .console-layout {", 1)[1].split("}", 1)[0]
+    assert "height:" not in layout
+    lists = styles.split(".history-entry-list, .admin-entry-list, .admin-user-list, .panas-form {", 1)[1].split("}", 1)[0]
+    assert "overflow: visible;" in lists
 
     recent_score_rule_start = styles.index(".recent-score {")
     recent_score_rule_end = styles.index("}", recent_score_rule_start)
@@ -785,7 +772,7 @@ def test_scroll_lists_adapt_to_available_card_height_and_calendar_links_have_no_
     admin_list_rule_end = styles.index("}", admin_list_rule_start)
     admin_list_rule = styles[admin_list_rule_start:admin_list_rule_end]
     assert "max-height: none;" in admin_list_rule
-    assert "overflow-y: auto;" in admin_list_rule
+    assert "min-height: 0;" in admin_list_rule
 
     admin_name_rule_start = styles.index(".admin-user-name-line strong {")
     admin_name_rule_end = styles.index("}", admin_name_rule_start)
@@ -1078,7 +1065,7 @@ def test_sqlite_data_persists_across_app_recreation(tmp_path, monkeypatch):
 
     assert "用户详情" in response.text
     calendar_page = second_client.get("/mood-calendar")
-    assert 'style="--score: 100"' in calendar_grid(calendar_page.text)
+    assert calendar_grid(calendar_page.text).count("data-answers=") == 1
     assert (
         rows(second_app, "SELECT COUNT(*) AS count FROM mood_entries")[0]["count"] == 1
     )

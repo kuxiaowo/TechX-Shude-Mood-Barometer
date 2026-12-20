@@ -1,4 +1,37 @@
 document.addEventListener("DOMContentLoaded", () => {
+  const account = document.querySelector(".sky-account");
+  if (account) {
+    document.addEventListener("click", (event) => {
+      if (!account.contains(event.target)) account.open = false;
+    });
+    account.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        account.open = false;
+        account.querySelector("summary").focus();
+      }
+    });
+  }
+
+  const bulkForm = document.querySelector(".admin-bulk-form");
+  if (bulkForm) {
+    const all = bulkForm.querySelector("[data-select-page]");
+    const choices = [...bulkForm.querySelectorAll('input[name="user_ids"]:enabled')];
+    const updateSelection = () => {
+      const count = choices.filter((item) => item.checked).length;
+      all.disabled = !choices.length;
+      all.checked = count > 0 && count === choices.length;
+      all.indeterminate = count > 0 && count < choices.length;
+      bulkForm.querySelector("[data-selected-count]").textContent = "已选 " + count + " 人";
+      bulkForm.querySelector("button[type=submit]").disabled = !count;
+    };
+    bulkForm.addEventListener("change", (event) => {
+      if (event.target === all) choices.forEach((item) => { item.checked = all.checked; });
+      updateSelection();
+    });
+    window.addEventListener("pageshow", updateSelection);
+    updateSelection();
+  }
+
   const panasForm = document.querySelector("[data-panas-form]");
   if (panasForm) {
     const positiveKeys = ["cheerful", "lively", "happy", "joyful", "proud"];
@@ -20,6 +53,7 @@ document.addEventListener("DOMContentLoaded", () => {
       );
       const completed = Object.values(responses).filter(Number.isFinite).length;
 
+      panasForm.querySelector(".mood-progress").value = completed;
       if (completed !== allKeys.length) {
         balanceOutput.textContent = "--";
         positiveOutput.textContent = "--";

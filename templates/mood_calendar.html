@@ -3,10 +3,24 @@
 {% block title %}心情日历 - TechX心情晴雨表{% endblock %}
 {% block content_card_class %}calendar-scroll-card{% endblock %}
 
+{% block extra_head %}
+<script type="module" src="{{ url_for('static', filename='mood-calendar.js') }}"></script>
+{% endblock %}
+
 {% block content %}
 <section class="page-heading calendar-heading">
   <div>
-    <p class="eyebrow">心情日历</p>
+    <div class="calendar-caption">
+      <span>心情日历</span>
+      <button class="mood-help" type="button" data-modal-target="mood-rules" aria-haspopup="dialog"
+              aria-label="查看表情匹配规则" title="表情匹配规则">
+        <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.7"/>
+          <path d="M9.4 9a2.7 2.7 0 1 1 4.2 2.2c-1.1.7-1.6 1-1.6 2.3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          <circle cx="12" cy="16.7" r="1.1" fill="currentColor"/>
+        </svg>
+      </button>
+    </div>
     <h1>{{ selected_month.year }} 年 {{ selected_month.month }} 月</h1>
   </div>
   <div class="month-actions" aria-label="切换月份">
@@ -25,14 +39,6 @@
     <span>月平均情感平衡</span>
     <strong>{% if month_average_balance is not none %}{{ "+" if month_average_balance > 0 else "" }}{{ month_average_balance }}{% else %}--{% endif %}</strong>
   </div>
-  <div class="calendar-emoji-legend" aria-label="情感平衡方向图例">
-    {% for band in mood_score_bands %}
-      <span class="calendar-emoji-band">
-        <b aria-hidden="true">{{ band.emoji }}</b>
-        <small>{{ band.range_label }}<br>{{ band.label }}</small>
-      </span>
-    {% endfor %}
-  </div>
 </section>
 
 <section class="calendar-grid" aria-label="按月心情日历">
@@ -46,41 +52,54 @@
 
   {% for week in calendar_rows %}
     {% for cell in week %}
+      {% set classes = (' is-muted' if not cell.in_month else '') ~ (' is-today' if cell.is_today else '') %}
       {% if cell.entry %}
-        {% if cell.entry["record_type"] == "legacy" %}
-          <a
-            class="day-cell has-entry is-legacy-entry {% if not cell.in_month %}is-muted{% endif %} {% if cell.is_today %}is-today{% endif %}"
-            href="{{ url_for('mood_history') }}#legacy-entry-{{ cell.entry['id'] }}"
-            aria-label="查看 {{ cell.date.isoformat() }} 的旧版心情存档"
-          >
-            <span class="day-number">{{ cell.date.day }}</span>
-            <span class="calendar-day-mood">
-              <span class="calendar-day-emoji" aria-hidden="true">{{ cell.entry["mood_emoji"] }}</span>
-              <small><strong>存档</strong><span>旧版</span></small>
-            </span>
-          </a>
-        {% else %}
-          {% set mood = score_mood(cell.entry["mood_score"]) %}
-          {% set scores = panas_display_scores(cell.entry["positive_score"], cell.entry["negative_score"]) %}
-          <a
-            class="day-cell has-entry {% if not cell.in_month %}is-muted{% endif %} {% if cell.is_today %}is-today{% endif %}"
-            style="--score: {{ cell.entry['mood_score'] }}"
-            href="{{ url_for('mood_history') }}#entry-{{ cell.entry['id'] }}"
-            aria-label="查看 {{ cell.date.isoformat() }} 的心情量表，情感平衡 {{ scores.balance_label }}，{{ mood.label }}"
-          >
-            <span class="day-number">{{ cell.date.day }}</span>
-            <span class="calendar-day-mood">
-              <span class="calendar-day-emoji" aria-hidden="true">{{ mood.emoji }}</span>
-              <small><strong>{{ scores.balance_label }}</strong><span>{{ mood.label }}</span></small>
-            </span>
-          </a>
-        {% endif %}
-      {% else %}
-        <div class="day-cell {% if not cell.in_month %}is-muted{% endif %} {% if cell.is_today %}is-today{% endif %}">
+        {% set legacy = cell.entry["record_type"] == "legacy" %}
+        <a class="day-cell has-entry{{ ' is-legacy-entry' if legacy else '' }}{{ classes }}"
+           href="{{ url_for('mood_history') }}#{{ 'legacy-entry' if legacy else 'entry' }}-{{ cell.entry['id'] }}"
+           aria-label="查看 {{ cell.date.isoformat() }} 的{{ '旧版心情存档' if legacy else '心情量表' }}"
+           data-date="{{ cell.date.isoformat() }}"
+           {% if not legacy %}data-answers="{{ cell.entry['panas_responses'] }}"{% endif %}>
           <span class="day-number">{{ cell.date.day }}</span>
-        </div>
+          <span class="calendar-day-emoji" aria-hidden="true">{{ cell.entry["mood_emoji"] if legacy else '📝' }}</span>
+        </a>
+      {% else %}
+        <div class="day-cell{{ classes }}"><span class="day-number">{{ cell.date.day }}</span></div>
       {% endif %}
     {% endfor %}
   {% endfor %}
 </section>
+
+<div id="mood-preview" role="tooltip" hidden></div>
+<dialog class="modal mood-rules" id="mood-rules" aria-labelledby="rules-title">
+  <header class="modal-header">
+    <h2 id="rules-title">表情匹配规则</h2>
+    <button class="modal-close" type="button" data-modal-close aria-label="关闭">×</button>
+  </header>
+  <div class="rules-body">
+    <p>每天取最后一次量表。每题 1～5 分，同类题目取最高分。只看十道题的选择，不读取文字日记。</p>
+    <div class="mood-example">
+      <span aria-hidden="true">🥹</span>
+      <div><strong>为什么是悲喜交加？</strong><br>快乐 5 分、难过 4 分，其他类别都低于 4 分，两种感受都很强烈。</div>
+    </div>
+    <h3>怎样选出一个表情？</h3>
+    <ul>
+      <li>所有题目都在 2 分以内，显示情绪平淡。七类都为 3 分，显示情绪交织。</li>
+      <li>其余情况下，只有一类达到 4 分，或最高分为 3 分时，按最高分题目选表情。同类并列取量表中靠前的题目。</li>
+      <li>不同类别并列 3 分，比较正性五题和负性五题的总分，优先选总分较高的一侧。仍并列时，按快乐、活力、自豪、痛苦、愤怒、恐惧、悲伤的顺序选。</li>
+      <li>两类及以上达到 4 分或 5 分时，按强烈的类别组合匹配。</li>
+    </ul>
+    <details open><summary>单项情绪 · 10 道题</summary>
+      <table><thead><tr><th>题目</th><th>类别</th><th>3 分</th><th>4 分</th><th>5 分</th></tr></thead><tbody id="single-rules"></tbody></table>
+    </details>
+    <details><summary>两种强烈情绪 · 21 种组合</summary>
+      <table><thead><tr><th>情绪组合</th><th>显示结果</th></tr></thead><tbody id="pair-rules"></tbody></table>
+    </details>
+    <details><summary>其他情况与多种强烈情绪</summary>
+      <p>快乐、活力和自豪属于正性情感，其余四类属于负性情感。</p>
+      <table><thead><tr><th>匹配条件</th><th>显示结果</th></tr></thead><tbody id="other-rules"></tbody></table>
+    </details>
+    <p>旧版记录保留原表情，缺少量表明细时显示 📝。表情仅用于回顾心情，不影响量表得分，也不用于心理诊断。</p>
+  </div>
+</dialog>
 {% endblock %}

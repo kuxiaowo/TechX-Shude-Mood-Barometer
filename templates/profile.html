@@ -3,54 +3,26 @@
 {% block title %}用户详情 - TechX心情晴雨表{% endblock %}
 
 {% block content %}
-<section class="page-heading">
-  <p class="eyebrow">用户详情</p>
+<section class="weather-greeting">
   <h1>你好，{{ current_user["nickname"] }}</h1>
+  <p>今天的心情怎么样？</p>
+  <a class="primary-button compact" href="{{ url_for('mood_report') }}">填写今日量表 <span aria-hidden="true">→</span></a>
 </section>
-
-<section class="profile-section-heading">
-  <p class="eyebrow">Account</p>
-  <h2>个人信息</h2>
-</section>
-
-<section class="profile-grid" aria-label="用户资料">
-  <div class="info-tile profile-avatar-tile">
-    <span>统一头像</span>
-    <div class="profile-central-avatar central-avatar">{{ current_user["nickname"][:1] }}{% if accounts_avatar_url(current_user) %}<img src="{{ accounts_avatar_url(current_user) }}" alt="" onerror="this.remove()">{% endif %}</div>
-  </div>
-  <div class="info-tile">
-    <span>用户名</span>
-    <strong>{{ current_user["username"] }}</strong>
-  </div>
-  <div class="info-tile">
-    <span>昵称</span>
-    <strong>{{ current_user["nickname"] }}</strong>
-  </div>
-  <div class="info-tile">
-    <span>年级</span>
-    <strong>{{ current_user["grade"] or "未设置" }}</strong>
-    <button class="outline-button info-action" type="button" data-modal-target="profile-details-dialog">
-      编辑
-    </button>
-  </div>
-  <div class="info-tile">
-    <span>项目</span>
-    <strong>{{ current_user["program"] or "未设置" }}</strong>
-    <button class="outline-button info-action" type="button" data-modal-target="profile-details-dialog">
-      编辑
-    </button>
-  </div>
-  <div class="info-tile">
+<section class="profile-overview" aria-label="用户资料">
+  <header>
+    <h2>个人信息</h2>
+    <button class="outline-button compact" type="button" data-modal-target="profile-details-dialog">编辑年级与项目</button>
+  </header>
+  <dl>
+    <div><dt>用户名</dt><dd>{{ current_user["username"] }}</dd></div>
+    <div><dt>昵称</dt><dd>{{ current_user["nickname"] }}</dd></div>
+    <div><dt>年级</dt><dd>{{ current_user["grade"] or "未设置" }}</dd></div>
+    <div><dt>项目</dt><dd>{{ current_user["program"] or "未设置" }}</dd></div>
     {% if current_user["sub"] %}
-      <span>统一账号</span>
-      <strong>{{ current_user["sub"][:8] }}…</strong>
-      <a class="outline-button info-action" href="{{ accounts_account_url }}" target="_blank" rel="noopener noreferrer">管理统一账号</a>
+    <div><dt>统一账号</dt><dd>{{ current_user["sub"][:8] }}… <a href="{{ accounts_account_url }}" target="_blank" rel="noopener noreferrer">管理统一账号 ↗</a></dd></div>
     {% endif %}
-  </div>
-  <div class="info-tile">
-    <span>首次访问</span>
-    <strong>{{ current_user["created_at"] | datetime_cn }}</strong>
-  </div>
+    <div><dt>首次访问</dt><dd>{{ current_user["created_at"] | datetime_cn }}</dd></div>
+  </dl>
 </section>
 
 <dialog class="modal" id="profile-details-dialog">

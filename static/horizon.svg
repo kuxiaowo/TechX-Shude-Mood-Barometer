@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 250" preserveAspectRatio="xMaxYMax slice">
+  <defs>
+    <linearGradient id="hill" x2="0" y2="1"><stop stop-color="#59b8ae"/><stop offset="1" stop-color="#278797"/></linearGradient>
+    <g id="tree"><path d="M0 0l-9 26h5l-8 16h24L4 26h5z" fill="#226878"/><path d="M0 28v19" stroke="#226878" stroke-width="3"/></g>
+    <path id="cloud" d="M0 0q3-13 19-12c10-31 51-32 60-4Q96-20 103 0" fill="white"/>
+  </defs>
+  <circle cx="533" cy="104" r="95" fill="#fff" opacity=".24"/>
+  <circle cx="533" cy="104" r="68" fill="#fff" opacity=".35"/>
+  <circle cx="533" cy="104" r="49" fill="#ffd064"/>
+  <use href="#cloud" transform="translate(315 78) scale(.88)" opacity=".85"/>
+  <use href="#cloud" transform="translate(576 111) scale(1.3)" opacity=".9"/>
+  <use href="#cloud" transform="translate(160 130) scale(.5)" opacity=".7"/>
+  <path d="M230 109q8-3 12 4 4-8 12-7m9-15q6-2 9 3 5-7 10-5m134 23q7-3 12 3 5-8 12-7" stroke="#437491" stroke-width="2" fill="none" stroke-linecap="round"/>
+  <path d="M24 248Q208 94 392 149T720 99V250H0" fill="#acd7df"/>
+  <path d="M60 250Q294 104 486 183Q575 207 720 133V250" fill="#79c3c3"/>
+  <path d="M52 250Q292 145 451 213Q633 141 720 166V250" fill="url(#hill)"/>
+  <path d="M273 250Q423 173 550 213T720 200V250" fill="#367f98"/>
+  <path d="M431 250Q525 213 601 227Q633 225 720 179V250" fill="#226878"/>
+  <use href="#tree" transform="translate(633 174)"/><use href="#tree" transform="translate(657 151) scale(1.3)"/><use href="#tree" transform="translate(681 176) scale(.7)"/>
+</svg>
